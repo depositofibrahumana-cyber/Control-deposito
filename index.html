@@ -80,6 +80,8 @@
         <div style="display: flex; align-items: center; gap: var(--space-3);">
           <button class="btn-secondary auth-required" data-perm="carga_trabajo" onclick="syncDrive()"
             aria-label="Sincronizar con Google Drive">☁️ Sincronizar pedidos</button>
+          <button class="btn-secondary auth-required" data-perm="carga_trabajo" onclick="generarExcelAndreani()"
+            aria-label="Generar Excel de Andreani del día seleccionado">📄 Excel Andreani</button>
           <div class="form-group" style="margin-bottom: 0;">
             <label for="dashboard-date" class="sr-only">Fecha del Dashboard</label>
             <input type="date" id="dashboard-date" title="Consultar historial por fecha"

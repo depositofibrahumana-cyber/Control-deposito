@@ -1,0 +1,7 @@
+# Archivos generados con datos de clientes (no subir a git)
+ANDREANI*.xlsx
+andreani_seguimientos.*
+*.csv
+
+# Node
+node_modules/

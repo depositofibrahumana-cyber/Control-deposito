@@ -715,6 +715,72 @@ async function downloadReport() {
   }
 }
 
+/* ==================================
+  EXCEL ANDREANI (por fecha)
+  Lee las etiquetas Andreani del día elegido (Edge Function
+  andreani-listado) y genera un .xlsx: Nombre | Destino | N. de seguimiento
+==================================== */
+async function generarExcelAndreani() {
+  if (!currentProfile?.is_admin && !currentProfile?.permiso_carga_trabajo) {
+    showToast('Sin permisos para generar el Excel.', 'error');
+    return;
+  }
+
+  // Fecha del selector (YYYY-MM-DD) → carpeta Andreani "DD-MM"
+  const dateInput = document.getElementById('dashboard-date')?.value;
+  const base = dateInput ? new Date(dateInput + 'T00:00:00') : new Date();
+  const dd = String(base.getDate()).padStart(2, '0');
+  const mm = String(base.getMonth() + 1).padStart(2, '0');
+  const folderName = `${dd}-${mm}`;
+
+  const btn = document.querySelector('button[onclick="generarExcelAndreani()"]');
+  const original = btn?.innerHTML;
+  if (btn) { btn.disabled = true; btn.innerHTML = '⚡ Generando...'; }
+  showToast(`Leyendo etiquetas Andreani del ${folderName}...`, 'info');
+
+  try {
+    const token = currentSession ? currentSession.access_token : SUPABASE_ANON;
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/andreani-listado`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ date: folderName })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Error en la función');
+
+    const rows = data.rows || [];
+    if (rows.length === 0) {
+      showToast(`No hay etiquetas Andreani para el ${folderName}.`, 'error');
+      return;
+    }
+
+    // Armar hoja: Nombre | Destino | N. de seguimiento
+    const aoa = [
+      ['Nombre', 'Destino', 'N. de seguimiento'],
+      ...rows.map(r => [r.nombre || '', r.destino || '', r.tracking || ''])
+    ];
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 28 }, { wch: 60 }, { wch: 20 }];
+    // Encabezados en negrita (si el build de SheetJS lo soporta)
+    ['A1', 'B1', 'C1'].forEach(c => { if (ws[c]) ws[c].s = { font: { bold: true } }; });
+    // N° de seguimiento como TEXTO (evita notación científica / pérdida de dígitos)
+    for (let i = 0; i < rows.length; i++) {
+      const cell = 'C' + (i + 2);
+      if (ws[cell]) { ws[cell].t = 's'; ws[cell].z = '@'; }
+    }
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, `ANDREANI ${folderName}`);
+    XLSX.writeFile(wb, `ANDREANI ${folderName}.xlsx`);
+    showToast(`Excel generado: ${rows.length} envíos del ${folderName}.`, 'success');
+  } catch (err) {
+    console.error('Error Excel Andreani:', err);
+    showToast('⚠️ Error: ' + err.message, 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.innerHTML = original; }
+  }
+}
+
 // Lógica de carga de archivos (Drag & Drop)
 const dropZone = document.getElementById('drop-zone');
 const fileInput = document.getElementById('fileInput');
