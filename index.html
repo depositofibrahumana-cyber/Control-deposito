@@ -85,40 +85,69 @@
         </div>
       </div>
 
-      <!-- Estado de Envíos Procesados -->
-      <section class="nivel-urgencia" id="nivel-a">
-        <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));">
-          <div class="kpi-card info">
-            <h4>TiendaNube</h4>
-            <div class="kpi-value" id="kpi-tiendanube">...</div>
+      <!-- Total general del día (en vivo desde Drive) -->
+      <section class="nivel-urgencia" id="sec-total" style="margin-bottom: var(--space-5);">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: var(--space-4);">
+          <div>
+            <h3 style="margin: 0 0 4px;">Total de Envíos del Día</h3>
+            <p class="kpi-desc" style="margin: 0;">Contado en vivo desde Google Drive según la fecha seleccionada</p>
           </div>
-          <div class="kpi-card alert">
-            <h4>Manuales</h4>
-            <div class="kpi-value" id="kpi-manuales">...</div>
-          </div>
-          <div class="kpi-card warning">
-            <h4>Andreani</h4>
-            <div class="kpi-value" id="kpi-andreani">...</div>
+          <div class="kpi-value" id="kpi-total-general" style="font-size: 42px; line-height: 1; color: var(--color-cta, #F97316);">...</div>
+        </div>
+      </section>
+
+      <!-- SECCIÓN 1: Logística Caminos (Flex / Turbo / Manuales) -->
+      <section class="nivel-urgencia" id="sec-logistica">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-4);">
+          <h3 style="margin: 0;">🚚 Logística Caminos</h3>
+          <span style="background: rgba(148,163,184,0.15); padding: 4px 12px; border-radius: 999px; font-size: 13px; color: var(--text-secondary);">Subtotal: <strong id="kpi-logistica-total">...</strong></span>
+        </div>
+        <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));">
+          <div class="kpi-card success">
+            <h4>Flex</h4>
+            <div class="kpi-value" id="kpi-flex">...</div>
           </div>
           <div class="kpi-card alert">
             <h4>Turbo</h4>
             <div class="kpi-value" id="kpi-turbo">...</div>
           </div>
-          <div class="kpi-card success">
-            <h4>Flex</h4>
-            <div class="kpi-value" id="kpi-flex">...</div>
+          <div class="kpi-card info">
+            <h4>Manuales</h4>
+            <div class="kpi-value" id="kpi-manuales">...</div>
           </div>
+        </div>
+      </section>
+
+      <!-- SECCIÓN 2: Otros Envíos (Colecta / Transporte / Local / Andreani) -->
+      <section class="nivel-urgencia" id="sec-otros">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-4);">
+          <h3 style="margin: 0;">📦 Otros Envíos</h3>
+          <span style="background: rgba(148,163,184,0.15); padding: 4px 12px; border-radius: 999px; font-size: 13px; color: var(--text-secondary);">Subtotal: <strong id="kpi-otros-total">...</strong></span>
+        </div>
+        <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));">
           <div class="kpi-card info">
             <h4>Colecta</h4>
             <div class="kpi-value" id="kpi-colecta">...</div>
+          </div>
+          <div class="kpi-card warning">
+            <h4>Transporte</h4>
+            <div class="kpi-value" id="kpi-transporte">...</div>
+          </div>
+          <div class="kpi-card success">
+            <h4>Local</h4>
+            <div class="kpi-value" id="kpi-local">...</div>
+          </div>
+          <div class="kpi-card warning">
+            <h4>Andreani</h4>
+            <div class="kpi-value" id="kpi-andreani">...</div>
           </div>
         </div>
       </section>
 
       <div class="split-layout">
-        <!-- Gráfico de Tendencia -->
+        <!-- Comparativa por categoría del día seleccionado -->
         <section class="nivel-urgencia" id="nivel-b">
-          <h3>Volumen General</h3>
+          <h3>Comparativa del Día</h3>
           <div class="chart-container">
             <canvas id="enviosChart"></canvas>
           </div>

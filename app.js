@@ -4,10 +4,14 @@
    ============================================================ */
 
 // Estado en memoria
+// envios: se cuentan EN VIVO desde Google Drive (Edge Function conteo-envios-drive).
+//   - logistica: Flex / Turbo / Manuales  (carpeta "Logisitica Caminos")
+//   - otros:     Colecta / Transporte / Local / Andreani
 let appData = {
-  envios:      { tiendanube: 0, manuales: 0, colecta: 0, flex: 0, turbo: 0, andreani: 0 },
+  envios:      { flex: 0, turbo: 0, manuales: 0, colecta: 0, transporte: 0, local: 0, andreani: 0 },
   errores:     { informados: 0 },
-  movimientos: { interdeposito: 0, retiros: 0, itemsDiferentes: 0, detalles: [] }
+  movimientos: { interdeposito: 0, retiros: 0, itemsDiferentes: 0, detalles: [] },
+  driveError:  null
 };
 
 let currentUser = null;
@@ -28,12 +32,8 @@ async function syncFromSupabase(targetDate = null) {
     const { jornada, detalles, histEnvios, histErrores } = await getDashboardData(targetDate);
     jornadaActual = jornada;
 
-    appData.envios.tiendanube   = jornada.tiendanube || 0;
-    appData.envios.manuales     = jornada.manuales || 0;
-    appData.envios.colecta      = jornada.colecta || 0;
-    appData.envios.flex         = jornada.flex || 0;
-    appData.envios.turbo        = jornada.turbo || 0;
-    appData.envios.andreani     = jornada.andreani || 0;
+    // Los envíos ya NO salen de la jornada: se cuentan en vivo desde Drive
+    // (ver cargarConteoDrive). Aquí solo traemos errores y movimientos internos.
     appData.errores.informados  = jornada.errores;
     appData.movimientos.interdeposito   = jornada.interdeposito;
     appData.movimientos.retiros         = jornada.retiros;
@@ -63,12 +63,52 @@ async function syncFromSupabase(targetDate = null) {
   }
 }
 
+// ─────────────────────────────────────────────
+// Conteo de envíos EN VIVO desde Google Drive
+// (Edge Function: conteo-envios-drive)
+//   Regla: carpeta con fotos → nº de archivos;
+//          carpeta solo PDF   → nº de páginas.
+// ─────────────────────────────────────────────
+async function cargarConteoDrive(targetDate = null) {
+  const date = targetDate || document.getElementById('dashboard-date')?.value || null;
+  const token = currentSession ? currentSession.access_token : SUPABASE_ANON;
+  try {
+    const res = await fetch(`${SUPABASE_URL}/functions/v1/conteo-envios-drive`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(date ? { date } : {})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Error en conteo de Drive');
+
+    const lc = data.logistica_caminos || {};
+    appData.envios = {
+      flex:       lc.flex     || 0,
+      turbo:      lc.turbo    || 0,
+      manuales:   lc.manuales || 0,
+      colecta:    data.colecta    || 0,
+      transporte: data.transporte || 0,
+      local:      data.local      || 0,
+      andreani:   data.andreani   || 0
+    };
+    appData.driveError = null;
+    return true;
+  } catch (err) {
+    console.error('Error contando desde Drive:', err);
+    appData.driveError = err.message || 'Error desconocido';
+    // Dejamos los envíos en 0 pero no rompemos el resto del dashboard.
+    appData.envios = { flex: 0, turbo: 0, manuales: 0, colecta: 0, transporte: 0, local: 0, andreani: 0 };
+    return false;
+  }
+}
+
 /* ==================================
   CLIENTE API (Supabase Integration)
 ===================================== */
 class ApiClient {
   static async getDashboard(targetDate = null) {
-    await syncFromSupabase(targetDate);
+    await syncFromSupabase(targetDate);   // errores + movimientos internos
+    await cargarConteoDrive(targetDate);  // envíos en vivo desde Drive
     return { success: true, data: JSON.parse(JSON.stringify(appData)) };
   }
 
@@ -143,10 +183,11 @@ async function syncDrive(isAuto = false) {
     if (isAuto !== true) showToast('Sin permisos para sincronizar Drive.', 'error');
     return;
   }
-  
+
   const syncBtn = document.querySelector('button[onclick="syncDrive()"]');
+  const original = syncBtn?.innerHTML;
   if (!isAuto) {
-    showToast('Sincronizando con Google Drive...', 'info');
+    showToast('Contando envíos desde Google Drive...', 'info');
     if (syncBtn) {
       syncBtn.disabled = true;
       syncBtn.classList.add('syncing');
@@ -154,34 +195,20 @@ async function syncDrive(isAuto = false) {
     }
   }
 
-  const token = currentSession ? currentSession.access_token : SUPABASE_ANON;
   const activeDate = document.getElementById('dashboard-date')?.value;
-  const bodyData = JSON.stringify(activeDate ? { date: activeDate } : {});
-  
   const startTime = Date.now();
 
   try {
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/procesar-etiquetas-drive`, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json'
-      },
-      body: bodyData
-    });
-    
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Error en Edge Function');
-    
+    const res = await ApiClient.getDashboard(activeDate);
+    if (res.success) updateDashboardUI(res.data);
+
     const duration = ((Date.now() - startTime) / 1000).toFixed(1);
     console.log(`Sync completed in ${duration}s`);
 
-    if (!isAuto || data.nuevasHojas > 0) {
-      showToast(`${data.message} (${duration}s)`, 'success');
-    }
-    
-    if (data.nuevasHojas > 0) {
-      await ApiClient.getDashboard(activeDate);
+    if (appData.driveError) {
+      if (!isAuto) showToast('⚠️ No se pudo contar Drive: ' + appData.driveError, 'error');
+    } else if (!isAuto) {
+      showToast(`Envíos actualizados desde Drive (${duration}s)`, 'success');
     }
   } catch (err) {
     console.error('Error Drive Sync:', err);
@@ -190,7 +217,7 @@ async function syncDrive(isAuto = false) {
     if (syncBtn) {
       syncBtn.disabled = false;
       syncBtn.classList.remove('syncing');
-      syncBtn.innerHTML = '☁️ Sincronizar Drive';
+      syncBtn.innerHTML = original || '☁️ Sincronizar pedidos';
     }
   }
 }
@@ -268,23 +295,41 @@ Chart.defaults.font.family = "'DM Sans', sans-serif";
 
 let myChartEnvios, myChartErrores, myChartMovimientos;
 
+// Categorías del gráfico comparativo (mismo orden que las tarjetas)
+const CHART_LABELS = ['Flex', 'Turbo', 'Manuales', 'Colecta', 'Transporte', 'Local', 'Andreani'];
+const CHART_COLORS = [
+  'rgba(34,197,94,0.8)',   // Flex
+  'rgba(249,115,22,0.8)',  // Turbo
+  'rgba(99,102,241,0.8)',  // Manuales
+  'rgba(59,130,246,0.8)',  // Colecta
+  'rgba(234,179,8,0.8)',   // Transporte
+  'rgba(16,185,129,0.8)',  // Local
+  'rgba(148,163,184,0.85)' // Andreani
+];
+
+function enviosDataArray(envios) {
+  return [envios.flex, envios.turbo, envios.manuales, envios.colecta, envios.transporte, envios.local, envios.andreani];
+}
+
 function initCharts() {
   let ctxEnvios = document.getElementById('enviosChart').getContext('2d');
   myChartEnvios = new Chart(ctxEnvios, {
-      type: 'line',
+      type: 'bar',
       data: {
-          labels: ['8am', '9am', '10am', '11am', '12pm', '1pm'],
+          labels: CHART_LABELS,
           datasets: [{
-              label: 'Volumen Total',
-              data: historialEnvios,
-              borderColor: '#6366F1',
-              backgroundColor: 'rgba(99, 102, 241, 0.1)',
-              borderWidth: 3,
-              fill: true,
-              tension: 0.4
+              label: 'Envíos del día',
+              data: enviosDataArray(appData.envios),
+              backgroundColor: CHART_COLORS,
+              borderRadius: 6
           }]
       },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+      options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      }
   });
 
   let ctxErrores = document.getElementById('errorChart').getContext('2d');
@@ -315,25 +360,36 @@ function updateDashboardUI(data) {
     }
   };
 
-  anim('kpi-tiendanube', data.envios.tiendanube);
-  anim('kpi-manuales',   data.envios.manuales);
-  anim('kpi-colecta',    data.envios.colecta);
-  anim('kpi-flex',       data.envios.flex);
-  anim('kpi-turbo',      data.envios.turbo);
-  anim('kpi-andreani',   data.envios.andreani);
+  const e = data.envios;
+  // Sección 1: Logística Caminos
+  anim('kpi-flex',     e.flex);
+  anim('kpi-turbo',    e.turbo);
+  anim('kpi-manuales', e.manuales);
+  // Sección 2: Otros Envíos
+  anim('kpi-colecta',    e.colecta);
+  anim('kpi-transporte', e.transporte);
+  anim('kpi-local',      e.local);
+  anim('kpi-andreani',   e.andreani);
+  // Errores (desde la jornada de Supabase)
   anim('kpi-errores',    data.errores.informados);
 
-  let totalEnvios = data.envios.tiendanube + data.envios.manuales + data.envios.colecta + data.envios.flex + data.envios.turbo + data.envios.andreani;
+  const logisticaTotal = e.flex + e.turbo + e.manuales;
+  const otrosTotal     = e.colecta + e.transporte + e.local + e.andreani;
+  anim('kpi-logistica-total', logisticaTotal);
+  anim('kpi-otros-total',     otrosTotal);
+  anim('kpi-total-general',   logisticaTotal + otrosTotal);
 
-  myChartEnvios.data.datasets[0].data = [...historialEnvios];
-  myChartEnvios.data.datasets[0].data[5] = totalEnvios;
+  // Gráfico comparativo por categoría del día
+  myChartEnvios.data.datasets[0].data = enviosDataArray(e);
   myChartEnvios.update();
 
   myChartErrores.data.datasets[0].data = [...historialErrores];
   myChartErrores.data.datasets[0].data[5] = data.errores.informados;
   myChartErrores.update();
 
-  // Movimientos removidos
+  if (data.driveError) {
+    console.warn('Conteo Drive no disponible:', data.driveError);
+  }
 }
 
 /* ==================================
@@ -688,12 +744,20 @@ async function downloadReport() {
       ["Fecha", new Date().toLocaleDateString('es-ES')],
       ["Hora",  new Date().toLocaleTimeString('es-ES')],
       [],
-      ["Tipo de Envío", "Cantidad Procesada"],
-      ["Colecta",  appData.envios.colecta],
+      ["LOGÍSTICA CAMINOS", "Cantidad"],
       ["Flex",     appData.envios.flex],
       ["Turbo",    appData.envios.turbo],
-      ["Andreani", appData.envios.andreani],
-      ["Total Envíos", appData.envios.colecta + appData.envios.flex + appData.envios.turbo + appData.envios.andreani],
+      ["Manuales", appData.envios.manuales],
+      ["Subtotal Logística", appData.envios.flex + appData.envios.turbo + appData.envios.manuales],
+      [],
+      ["OTROS ENVÍOS", "Cantidad"],
+      ["Colecta",    appData.envios.colecta],
+      ["Transporte", appData.envios.transporte],
+      ["Local",      appData.envios.local],
+      ["Andreani",   appData.envios.andreani],
+      ["Subtotal Otros", appData.envios.colecta + appData.envios.transporte + appData.envios.local + appData.envios.andreani],
+      [],
+      ["TOTAL ENVÍOS", appData.envios.flex + appData.envios.turbo + appData.envios.manuales + appData.envios.colecta + appData.envios.transporte + appData.envios.local + appData.envios.andreani],
       [],
       ["Control de Calidad", "Cantidad"],
       ["Errores Informados", appData.errores.informados],
