@@ -37,6 +37,9 @@ Para cada carpeta de fecha `DD-MM` de cada categoría:
 - **Si la carpeta tiene fotos** → cuenta la **cantidad de archivos** (cada PDF o foto = 1 pedido).
 - **Si la carpeta solo tiene PDFs** → suma las **páginas** de cada PDF (1 PDF de 4 hojas = 4 pedidos).
 
+**Excepción — Manuales:** cuenta **cada archivo subido como 1 pedido** (cualquier tipo:
+PDF, foto, etc.), sin contar páginas. Es el modo `"porArchivo"` en `index.ts`.
+
 Categorías y carpetas de Drive que lee (dentro de `Etiquetas Fibra Fitness`):
 
 | Categoría        | Carpeta en Drive              |

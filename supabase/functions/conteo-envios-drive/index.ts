@@ -107,8 +107,13 @@ const isFolder = (f: any) => (f.mimeType || "").includes("folder");
 const isPdf = (f: any) => f.mimeType === "application/pdf";
 const isImage = (f: any) => (f.mimeType || "").startsWith("image/");
 
+// Modo de conteo por carpeta:
+//   "auto"       → regla general: con fotos = nº de archivos; solo PDF = nº de páginas.
+//   "porArchivo" → cada archivo subido cuenta como 1 pedido (cualquier tipo). Ej: Manuales.
+type CountMode = "auto" | "porArchivo";
+
 // Cuenta los envíos de UNA carpeta de categoría para una fecha concreta.
-async function countCategory(token: string, parentId: string, fecha: string): Promise<number> {
+async function countCategory(token: string, parentId: string, fecha: string, mode: CountMode = "auto"): Promise<number> {
   // Puede haber más de una carpeta con el mismo nombre de fecha → sumamos todas.
   const dateFolders = (await listChildren(token, parentId))
     .filter((f) => isFolder(f) && f.name === fecha);
@@ -116,7 +121,14 @@ async function countCategory(token: string, parentId: string, fecha: string): Pr
 
   let total = 0;
   for (const df of dateFolders) {
-    const files = await listChildren(token, df.id);
+    const files = (await listChildren(token, df.id)).filter((f) => !isFolder(f));
+
+    if (mode === "porArchivo") {
+      // Cada archivo subido = 1 pedido (pdf, foto o cualquier otro).
+      total += files.length;
+      continue;
+    }
+
     const photos = files.filter(isImage);
     const pdfs = files.filter(isPdf);
 
@@ -161,7 +173,7 @@ Deno.serve(async (req: Request) => {
     const [flex, turbo, manuales, colecta, transporte, local, andreani] = await Promise.all([
       countCategory(token, FOLDERS.flex, fecha),
       countCategory(token, FOLDERS.turbo, fecha),
-      countCategory(token, FOLDERS.manuales, fecha),
+      countCategory(token, FOLDERS.manuales, fecha, "porArchivo"),
       countCategory(token, FOLDERS.colecta, fecha),
       countCategory(token, FOLDERS.transporte, fecha),
       countCategory(token, FOLDERS.local, fecha),
