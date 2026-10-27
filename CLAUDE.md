@@ -1,0 +1,154 @@
+# CLAUDE.md — Control de Depósito
+
+> Contexto del proyecto para Claude Code y para quien retome el desarrollo.
+> Leé esto antes de tocar código.
+
+## Qué es
+
+**Control de Depósito** (Fibra Fitness) es un **panel logístico web** para un depósito de
+e-commerce. Muestra, por fecha, cuántos envíos salieron por cada canal, errores informados,
+movimientos internos y un buscador de stock. También genera un Excel con el listado de envíos
+de Andreani del día.
+
+El dato central —la cantidad de envíos— **no se carga a mano**: se **cuenta en vivo desde
+Google Drive**, leyendo las carpetas de etiquetas que el equipo sube durante la jornada.
+
+## Stack
+
+- **Frontend:** HTML + CSS + **JavaScript vanilla** (sin framework, sin bundler).
+  - No hay `package.json` ni build en la raíz: el sitio se sirve como **estático**.
+  - Archivos: `index.html`, `app.js` (lógica/UI), `supabase.js` (cliente backend), `style.css`.
+  - Librerías por CDN desde `index.html` (Chart.js para los gráficos, SheetJS/XLSX para los Excel).
+- **Backend:** [Supabase](https://supabase.com) — proyecto `veexubtrpaplivoyuuli`.
+  - Auth (email + contraseña), base Postgres vía PostgREST, y 3 **Edge Functions** (Deno).
+- **Fuente de los envíos:** Google Drive (API), carpeta `Etiquetas Fibra Fitness`.
+
+## Cómo correrlo en local
+
+El sitio es estático; cualquier server estático sirve. La config del proyecto usa `serve`:
+
+```bash
+npx -y serve -l 5599 .
+```
+
+Luego abrí http://localhost:5599. (Está definido en `.claude/launch.json` como el target `static`.)
+
+No hace falta instalar nada más para el frontend. El backend (Supabase) ya corre en la nube.
+
+## Estructura
+
+```
+Control-deposito/
+├─ index.html              # Markup del dashboard + login + modales + <script> CDN
+├─ app.js                  # Estado en memoria, UI, gráficos, permisos, flujos
+├─ supabase.js             # Cliente: auth + llamadas REST a Supabase + Edge Functions
+├─ style.css               # Estilos (ver design-system/ para los tokens)
+├─ design-system/
+│  └─ control-deposito/MASTER.md   # Paleta, tipografías, specs de componentes
+├─ supabase/functions/
+│  ├─ conteo-envios-drive/  # Cuenta envíos del día desde Drive  (index.ts + DEPLOY.md)
+│  └─ andreani-listado/     # Genera el Excel de Andreani del día (index.ts + DEPLOY.md)
+├─ inspect_db.js / inspect_drive.js   # Scripts sueltos de inspección (dev, no parte de la app)
+└─ .claude/launch.json     # Target "static" para levantar el sitio
+```
+
+Archivos **ignorados** por git (datos de clientes, no subir): `ANDREANI*.xlsx`,
+`andreani_seguimientos.*`, `*.csv`, `node_modules/`.
+
+## Backend Supabase
+
+Proyecto: `veexubtrpaplivoyuuli` · URL `https://veexubtrpaplivoyuuli.supabase.co`.
+Todo el acceso va por `sbFetch()` en `supabase.js` (REST de PostgREST) con la `anon key` o,
+si hay sesión, el `access_token` del usuario.
+
+### Tablas (PostgREST)
+
+| Tabla | Para qué |
+|-------|----------|
+| `profiles` | Usuario + flags de permiso (ver abajo). Se crea 1 por cuenta de Auth. |
+| `jornadas` | Una fila por fecha. Guarda errores/movimientos de ese día. |
+| `movimientos_detalle` | Movimientos internos del día (interdepósito, retiros, etc.). |
+| `historial_envios` / `historial_errores` | Puntos horarios para los gráficos. |
+| `stock_movimientos` | Historial de stock por SKU (buscador de stock). |
+| `drive_archivos_procesados` | Registro de archivos de Drive ya procesados. |
+
+> Los **envíos** NO salen de una tabla: se cuentan en vivo desde Drive (Edge Function). Lo que
+> sí vive en `jornadas` son los **errores** y los **movimientos internos**.
+
+### Edge Functions (Deno)
+
+| Función | Qué hace |
+|---------|----------|
+| `conteo-envios-drive` | Cuenta los envíos de una fecha leyendo las carpetas de Drive. Alimenta el dashboard. |
+| `andreani-listado` | Lee los PDF de `Andreani/DD-MM`, parsea destinatario + tracking y arma el Excel. |
+| `manage-users` | Alta/baja/edición de usuarios (usada por el panel de admin). |
+
+**Deploy:** las Edge Functions se despliegan **a mano, una sola vez**, desde el panel web de
+Supabase (Dashboard → Edge Functions → pegar el `index.ts`). No hay deploy automático desde
+el repo. Cada carpeta tiene su `DEPLOY.md` con el paso a paso (y la alternativa por CLI).
+
+## Lógica de conteo desde Drive
+
+Dentro de `Etiquetas Fibra Fitness`, por cada categoría hay una carpeta por fecha `DD-MM`:
+
+| Categoría | Carpeta en Drive |
+|-----------|------------------|
+| Flex / Turbo / Manuales | `Logisitica Caminos/<Flex\|Turbo\|Manuales>` |
+| Colecta / Transporte / Local / Andreani | carpeta homónima |
+
+Regla de conteo (en `conteo-envios-drive/index.ts`):
+- Carpeta con **fotos** → cuenta la **cantidad de archivos** (1 archivo = 1 pedido).
+- Carpeta **solo con PDFs** → suma las **páginas** de los PDF (1 PDF de 4 hojas = 4 pedidos).
+- **Excepción Manuales** (modo `"porArchivo"`): cada archivo = 1 pedido, sin contar páginas.
+
+Los **IDs de carpeta de Drive están hardcodeados** (constante `FOLDERS` en el `index.ts`).
+Si se mueven/recrean carpetas en Drive, hay que actualizar esos IDs.
+
+## Permisos / roles
+
+El `profile` del usuario define qué puede hacer. `applyPermissions()` en `app.js` muestra/oculta
+secciones según estos flags:
+
+- `is_admin` — todo, incluido el panel de usuarios.
+- `permiso_carga_trabajo` — sincronizar Drive, cargar jornada, generar Excel Andreani.
+- `permiso_carga_manual` — carga manual de datos.
+- `permiso_reinicio_metricas` — resetear contadores.
+- `permiso_stock` — buscador / movimientos de stock.
+
+## Design system
+
+Definido en `design-system/control-deposito/MASTER.md`. Resumen:
+- **Paleta:** gris industrial `#64748B` + naranja seguridad `#F97316` (CTA), fondo `#F8FAFC`, texto `#334155`.
+- **Tipografías:** Fira Code (títulos) + Fira Sans (cuerpo), por Google Fonts.
+- Anti-patrones a respetar: no usar emojis como íconos, `cursor:pointer` en todo lo clickeable,
+  transiciones de 150–300ms, contraste mínimo 4.5:1, foco visible.
+
+## ⚠️ Secretos (leer antes de reutilizar este proyecto)
+
+Hoy la **clave privada de la cuenta de servicio de Google** está **embebida en el código**
+(`inspect_drive.js` y las dos Edge Functions `index.ts`), y quedó en el historial de git.
+
+Si vas a usar este proyecto como base:
+1. **Rotá/revocá** esa clave en Google Cloud Console y creá una cuenta de servicio nueva.
+2. Movela a **secrets** de la Edge Function (Supabase → Edge Functions → Secrets) y leela con
+   `Deno.env.get(...)` en vez de tenerla en el `.ts`.
+3. Usá **tu propio** proyecto Supabase y tu propia carpeta de Drive (reemplazá el `project-ref`,
+   la URL, la `anon key` y los IDs de `FOLDERS`).
+
+La `anon key` de Supabase sí es pública por diseño (la protege Row Level Security), pero conviene
+usar la de tu propio proyecto.
+
+## Convenciones
+
+- Código y comentarios en **español**; mantené ese estilo.
+- JS **vanilla**, sin introducir frameworks ni build salvo que haga falta de verdad.
+- Funciones nuevas de UI van en `app.js`; las de acceso a datos, en `supabase.js`.
+- Mensajes de commit cortos en español (`feat:`, `fix:`, `chore:`), como el historial actual.
+
+## Estado / pendientes conocidos
+
+- El modal **"Registro Manual"** de envíos quedó **desconectado del display** cuando se pasó al
+  conteo en vivo desde Drive. Si se retoma la carga manual, hay que reconectarlo.
+- El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).
+  Si Andreani vuelve a cambiar el diseño, el Excel sale vacío: usar el modo `debug` de la función
+  para ver el texto crudo y ajustar el parser (ver su `DEPLOY.md`).
