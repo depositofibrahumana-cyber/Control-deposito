@@ -740,6 +740,14 @@ async function resetStock() {
     try {
       showToast('Borrando historial de stock...', 'info');
       await truncateStockMovimientos();
+
+      // Si los permisos de la tabla (RLS) no dejan borrar, Supabase no da error:
+      // simplemente no borra nada. Lo comprobamos antes de avisar que salió bien.
+      const quedan = await getRecentStockMovements(1);
+      if (quedan.length > 0) {
+        showToast('No se borró el historial: revisá los permisos de borrado de stock_movimientos en Supabase', 'error');
+        return;
+      }
       showToast('📦 Stock reiniciado correctamente');
       
       // Refrescar la vista si estamos en stock

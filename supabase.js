@@ -252,8 +252,10 @@ async function getRecentStockMovements(limit = 20) {
 }
 
 async function truncateStockMovimientos() {
-  return await sbFetch('stock_movimientos', { 
-    method: 'DELETE', 
-    headers: { 'Prefer': '' } // Delete all without filter
+  // Supabase rechaza un DELETE sin WHERE ("DELETE requires a WHERE clause").
+  // Este filtro (fecha nula o no nula) abarca todas las filas y cumple esa regla.
+  return await sbFetch('stock_movimientos?or=(fecha.not.is.null,fecha.is.null)', {
+    method: 'DELETE',
+    headers: { 'Prefer': '' }
   });
 }
