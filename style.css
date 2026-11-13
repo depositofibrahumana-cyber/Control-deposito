@@ -1209,11 +1209,6 @@ input::placeholder {
     min-height: 44px;
   }
 
-  .variation-row input {
-    font-size: 16px !important;
-    height: 38px !important;
-  }
-
   .form-actions {
     margin-top: var(--space-6);
     padding-top: var(--space-4);
@@ -1415,27 +1410,87 @@ input::placeholder {
 /* ─────────────────────────────────────────────
    ARTÍCULOS DEL LOTE DE STOCK
    ───────────────────────────────────────────── */
+#articles-container {
+  counter-reset: movimiento;
+}
+
 .article-row {
   background: var(--bg);
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   border: 1px solid var(--border);
   position: relative;
+  counter-increment: movimiento;
 }
 
-.article-row > .close {
-  top: 10px;
-  right: 10px;
+/* Encabezado de cada movimiento: "Movimiento N" + botón Quitar */
+.article-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 36px;
+  margin-bottom: var(--space-3);
+}
+
+.article-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.article-title::before {
+  content: "Movimiento " counter(movimiento);
+}
+
+.btn-remove {
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: #DC2626; /* rojo más oscuro que --danger: contraste 4.5:1 sobre el fondo */
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-remove:hover {
+  background: rgba(239, 68, 68, 0.06);
+  border-color: var(--danger);
+}
+
+.btn-remove:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
 }
 
 @media (max-width: 768px) {
-  .article-row.removable {
-    padding-top: var(--space-10);
+  /* Área táctil cómoda (≥ 44px) para quitar un movimiento */
+  .article-head {
+    min-height: 44px;
   }
 
-  .article-row.removable > .close {
-    top: 4px;
-    right: 4px;
+  .btn-remove {
+    height: 44px;
+    padding: 0 var(--space-4);
+    font-size: 14px;
+  }
+
+  /* La ✕ de cada variación, del mismo alto que sus inputs */
+  .variation-row .btn-small.danger {
+    width: 38px;
+    height: 38px;
+    padding: 0;
+    justify-content: center;
+    font-size: 14px;
   }
 }
 
@@ -1456,6 +1511,15 @@ input::placeholder {
   height: 32px !important;
   font-size: 12px !important;
   padding: 4px 8px !important;
+}
+
+/* Tiene que ir DESPUÉS de la regla de arriba (mismo peso y !important; si no, la pisa).
+   16px evita el zoom automático de iOS al tocar el input. */
+@media (max-width: 768px) {
+  .variation-row input {
+    font-size: 16px !important;
+    height: 38px !important;
+  }
 }
 
 @keyframes fadeIn {

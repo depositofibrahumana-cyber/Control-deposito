@@ -449,12 +449,27 @@ function addArticleRow() {
   const articleId = `article-${Date.now()}-${articleCounter++}`;
   
   const row = document.createElement('div');
-  // 'removable': filas extra con botón ✕ (en mobile dejan lugar arriba para la ✕)
-  row.className = container.children.length > 0 ? 'article-row removable' : 'article-row';
+  row.className = 'article-row';
   row.id = articleId;
 
+  // La primera fila es obligatoria; las que se agregan después se pueden quitar.
+  // El número ("Movimiento N") lo pone un contador CSS, así se renumera solo al quitar una.
+  const esExtra = container.children.length > 0;
+
   row.innerHTML = `
-    ${container.children.length > 0 ? `<button type="button" class="close" onclick="this.parentElement.remove()" aria-label="Quitar movimiento">&times;</button>` : ''}
+    <div class="article-head">
+      <span class="article-title"></span>
+      ${esExtra ? `
+        <button type="button" class="btn-remove" onclick="removeArticleRow(this)" aria-label="Quitar este movimiento">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6M14 11v6" />
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+          </svg>
+          <span>Quitar</span>
+        </button>` : ''}
+    </div>
     <div style="display: grid; grid-template-columns: 2fr 1fr; gap: var(--space-4); align-items: end; margin-bottom: var(--space-4);">
       <div class="form-group">
         <label>SKU del Producto</label>
@@ -480,6 +495,10 @@ function addArticleRow() {
   container.appendChild(row);
 }
 
+function removeArticleRow(btn) {
+  btn.closest('.article-row')?.remove();
+}
+
 // Lógica de Variaciones (Actualizada para soportar múltiples artículos)
 function addVariationRow(btn) {
   const container = btn.parentElement.nextElementSibling;
@@ -489,7 +508,7 @@ function addVariationRow(btn) {
   row.innerHTML = `
     <input type="text" placeholder="Nombre" class="var-name" required>
     <input type="text" placeholder="Valor" class="var-value" required>
-    <button type="button" class="btn-small danger" onclick="this.parentElement.remove()">✕</button>
+    <button type="button" class="btn-small danger" onclick="this.parentElement.remove()" aria-label="Quitar variación">✕</button>
   `;
   container.appendChild(row);
 }
