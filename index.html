@@ -9,7 +9,7 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=3">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -25,6 +25,17 @@
       <img src="logo.png" alt="Logo de Fibra Fitness — Control de Depósito">
       <p>ECOMMERCE · LOGÍSTICA</p>
     </div>
+    <!-- Botón de menú (solo visible en mobile) -->
+    <button type="button" class="menu-toggle" id="menu-toggle" onclick="toggleMenu()" aria-controls="sidebar-menu"
+      aria-expanded="false" aria-label="Abrir menú">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7" />
+        <line x1="4" y1="12" x2="20" y2="12" />
+        <line x1="4" y1="17" x2="20" y2="17" />
+      </svg>
+      <span>Menú</span>
+    </button>
     <div class="menu" id="sidebar-menu">
       <button class="nav-btn active auth-required" data-perm="any"
         onclick="switchView('view-dashboard', this, 'Panel de Control')" aria-label="Ir al Dashboard">📊
@@ -50,7 +61,7 @@
           aria-label="Reiniciar todo el Stock">📦 Reiniciar Stock</button>
       </div>
 
-      <div style="margin-top: auto; padding-top: var(--space-4);">
+      <div class="menu-footer">
         <button class="nav-btn auth-required" onclick="handleLogout()" style="color: var(--neutral); font-size: 13px;"
           aria-label="Cerrar Sesión">🔓 Cerrar Sesión</button>
       </div>
@@ -70,9 +81,9 @@
     </header>
 
     <div id="view-dashboard" class="view active">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-5);">
+      <div class="dash-toolbar">
         <h3 style="margin: 0; color: var(--text-secondary); font-size: 16px; font-weight: 600;">Estado de Envíos</h3>
-        <div style="display: flex; align-items: center; gap: var(--space-3);">
+        <div class="dash-toolbar-actions">
           <button class="btn-secondary auth-required" data-perm="carga_trabajo" onclick="syncDrive()"
             aria-label="Sincronizar con Google Drive">☁️ Sincronizar pedidos</button>
           <button class="btn-secondary auth-required" data-perm="carga_trabajo" onclick="generarExcelAndreani()"
@@ -87,7 +98,7 @@
 
       <!-- Total general del día (en vivo desde Drive) -->
       <section class="nivel-urgencia" id="sec-total" style="margin-bottom: var(--space-5);">
-        <div style="display: flex; justify-content: space-between; align-items: center; gap: var(--space-4);">
+        <div class="total-row">
           <div>
             <h3 style="margin: 0 0 4px;">Total de Envíos del Día</h3>
             <p class="kpi-desc" style="margin: 0;">Contado en vivo desde Google Drive según la fecha seleccionada</p>
@@ -98,11 +109,11 @@
 
       <!-- SECCIÓN 1: Logística Caminos (Flex / Turbo / Manuales) -->
       <section class="nivel-urgencia" id="sec-logistica">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-4);">
+        <div class="section-head">
           <h3 style="margin: 0;">🚚 Logística Caminos</h3>
-          <span style="background: rgba(148,163,184,0.15); padding: 4px 12px; border-radius: 999px; font-size: 13px; color: var(--text-secondary);">Subtotal: <strong id="kpi-logistica-total">...</strong></span>
+          <span class="subtotal-chip">Subtotal: <strong id="kpi-logistica-total">...</strong></span>
         </div>
-        <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));">
+        <div class="kpi-grid kpi-grid--auto">
           <div class="kpi-card success">
             <h4>Flex</h4>
             <div class="kpi-value" id="kpi-flex">...</div>
@@ -120,11 +131,11 @@
 
       <!-- SECCIÓN 2: Otros Envíos (Colecta / Transporte / Local / Andreani) -->
       <section class="nivel-urgencia" id="sec-otros">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-4);">
+        <div class="section-head">
           <h3 style="margin: 0;">📦 Otros Envíos</h3>
-          <span style="background: rgba(148,163,184,0.15); padding: 4px 12px; border-radius: 999px; font-size: 13px; color: var(--text-secondary);">Subtotal: <strong id="kpi-otros-total">...</strong></span>
+          <span class="subtotal-chip">Subtotal: <strong id="kpi-otros-total">...</strong></span>
         </div>
-        <div class="kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));">
+        <div class="kpi-grid kpi-grid--auto">
           <div class="kpi-card info">
             <h4>Colecta</h4>
             <div class="kpi-value" id="kpi-colecta">...</div>
@@ -174,7 +185,7 @@
     <div id="view-stock" class="view hidden">
       <!-- 1. Registrar Nuevo Movimiento de Stock -->
       <section class="nivel-urgencia">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-5);">
+        <div class="section-head" style="margin-bottom: var(--space-5);">
           <h3 style="margin: 0;">Registrar Nuevo Movimiento de Stock</h3>
           <button class="btn-secondary" onclick="openModal('stockSearchModal')" aria-label="Abrir buscador de stock">🔍
             Buscar SKU</button>
@@ -219,20 +230,20 @@
             <button type="button" class="btn-secondary" onclick="addArticleRow()" style="height: 38px;">+ Agregar Movimiento</button>
           </div>
 
-          <div style="margin-top: var(--space-8); display: flex; justify-content: flex-end; border-top: 1px solid var(--border); padding-top: var(--space-6);">
-            <button type="submit" class="btn-primary" style="width: 240px; height: 48px; font-size: 16px;">Registrar Todos los Movimientos</button>
+          <div class="form-actions">
+            <button type="submit" class="btn-primary">Registrar Todos los Movimientos</button>
           </div>
         </form>
       </section>
 
       <!-- 2. Última Actividad de Stock -->
       <section class="nivel-urgencia">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-4);">
+        <div class="section-head">
           <h3 style="margin: 0;">Última Actividad de Stock</h3>
           <button class="btn-secondary" onclick="renderRecentMovements()" title="Refrescar lista">🔄</button>
         </div>
         <div class="table-container">
-          <table class="data-table">
+          <table class="data-table table-cards">
             <thead>
               <tr>
                 <th>Fecha/Hora</th>
@@ -261,7 +272,7 @@
         <h2 id="stockSearchTitle">Control de Stock por SKU</h2>
         <p>Busca un código para ver su stock y movimientos históricos.</p>
 
-        <div style="display: flex; gap: var(--space-2); margin-bottom: var(--space-6);">
+        <div class="search-row">
           <label for="stock-search-input" class="sr-only">Buscar por SKU</label>
           <input type="text" id="stock-search-input" placeholder="Ingresar SKU..." class="search-input"
             style="flex-grow: 1;" aria-label="SKU para buscar stock">
@@ -270,8 +281,7 @@
         </div>
 
         <div id="stock-result-container" class="hidden">
-          <div class="kpi-grid"
-            style="grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-bottom: var(--space-6);">
+          <div class="kpi-grid kpi-grid--auto" style="margin-bottom: var(--space-6);">
             <div class="kpi-card success">
               <h4>Gaona 3735</h4>
               <div class="kpi-value" id="stock-gaona">0</div>
@@ -286,7 +296,7 @@
 
           <h3 style="font-size: 14px; margin-bottom: var(--space-3);">Historial de Movimientos</h3>
           <div class="table-container" style="max-height: 300px; overflow-y: auto;">
-            <table class="data-table">
+            <table class="data-table table-cards">
               <thead style="position: sticky; top: 0; z-index: 1;">
                 <tr>
                   <th>Fecha</th>
@@ -314,7 +324,7 @@
     <!-- Vista de Administración -->
     <div id="view-admin" class="view hidden">
       <section class="nivel-urgencia">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-5);">
+        <div class="section-head" style="margin-bottom: var(--space-5);">
           <div>
             <h3>Gestión de Usuarios y Permisos</h3>
             <p style="color: var(--text-secondary); margin-bottom: 0; font-size: var(--text-small);">Administra quién
@@ -325,7 +335,7 @@
         </div>
 
         <div class="table-container">
-          <table class="data-table">
+          <table class="data-table table-cards table-cards--compact">
             <thead>
               <tr>
                 <th>Email</th>
@@ -410,7 +420,7 @@
             edición).</small>
         </div>
 
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); margin-top: var(--space-2);">
+        <div class="perm-grid">
           <div class="form-group" style="flex-direction: row; align-items: center; justify-content: space-between;">
             <label for="user-is-admin">Administrador</label>
             <label class="switch"><input type="checkbox" id="user-is-admin"><span class="slider"></span></label>
@@ -471,7 +481,7 @@
   <div id="toast-container"></div>
 
   <script src="supabase.js?v=2"></script>
-  <script src="app.js?v=2"></script>
+  <script src="app.js?v=3"></script>
 </body>
 
 </html>

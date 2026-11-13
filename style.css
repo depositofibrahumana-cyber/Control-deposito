@@ -95,6 +95,11 @@ h1, h2, h3, h4, .kpi-value, .reloj {
   color: var(--text-primary);
 }
 
+/* Medios nunca más anchos que su contenedor */
+img, svg, canvas {
+  max-width: 100%;
+}
+
 /* Code elements */
 code, .mono, .kpi-value {
   font-family: 'JetBrains Mono', monospace;
@@ -187,6 +192,41 @@ code, .mono, .kpi-value {
   font-weight: 600;
 }
 
+/* Cerrar sesión queda abajo de todo en la barra lateral */
+.menu-footer {
+  margin-top: auto;
+  padding-top: var(--space-4);
+}
+
+/* Botón de menú: solo se muestra en mobile */
+.menu-toggle {
+  display: none;
+  align-items: center;
+  gap: var(--space-2);
+  font-family: 'DM Sans', sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0 var(--space-3);
+  height: 40px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.menu-toggle:hover {
+  background: var(--bg);
+  border-color: var(--neutral);
+}
+
+.menu-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-color: var(--primary);
+}
+
 .status-indicator {
   display: flex;
   align-items: center;
@@ -227,6 +267,7 @@ code, .mono, .kpi-value {
    ───────────────────────────────────────────── */
 .main-content {
   flex-grow: 1;
+  min-width: 0; /* evita que el contenido ensanche la columna */
   padding: var(--space-8) var(--space-10);
   overflow-y: auto;
   max-width: 1280px;
@@ -353,6 +394,66 @@ header h2 {
   gap: var(--space-6);
 }
 
+.split-layout > * {
+  min-width: 0;
+}
+
+/* Encabezado de sección: título + acción/chip, baja de línea si no entra */
+.section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.section-head > * {
+  min-width: 0;
+}
+
+.subtotal-chip {
+  background: rgba(148, 163, 184, 0.15);
+  padding: 4px 12px;
+  border-radius: var(--radius-full);
+  font-size: 13px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* Barra superior del dashboard: título + sincronizar + Excel + fecha */
+.dash-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+.dash-toolbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+/* Total del día: texto a la izquierda, número a la derecha */
+.total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.total-row > :first-child {
+  min-width: 0;
+}
+
+.kpi-grid--auto {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+}
+
 /* Charts */
 .chart-container {
   position: relative;
@@ -434,6 +535,7 @@ header h2 {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  min-width: 0; /* deja que los inputs se achiquen dentro de grids */
 }
 
 .form-group label {
@@ -458,6 +560,8 @@ select {
   border-radius: var(--radius-md);
   outline: none;
   font-size: 14px;
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -576,8 +680,8 @@ input::placeholder {
   background: rgba(10, 10, 10, 0.5);
   backdrop-filter: blur(4px);
   z-index: 1000;
-  align-items: center;
-  justify-content: center;
+  padding: var(--space-4);
+  overflow-y: auto; /* si el modal es más alto que la pantalla, se scrollea */
 }
 
 .modal.active { display: flex; }
@@ -588,6 +692,7 @@ input::placeholder {
   border-radius: var(--radius-xl);
   width: 90%;
   max-width: 500px;
+  margin: auto; /* centra sin cortar el borde superior cuando no entra */
   border: 1px solid var(--border);
   position: relative;
   box-shadow: var(--shadow-dropdown);
@@ -598,6 +703,26 @@ input::placeholder {
   font-size: var(--text-subhead);
   font-weight: 700;
   margin-bottom: var(--space-2);
+  padding-right: var(--space-10); /* no pisar la X de cerrar */
+}
+
+/* Buscador de SKU dentro del modal */
+.search-row {
+  display: flex;
+  gap: var(--space-2);
+  margin-bottom: var(--space-6);
+}
+
+.search-row .btn-primary {
+  flex-shrink: 0;
+}
+
+/* Permisos en el modal de usuario */
+.perm-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
 }
 
 .modal-content p {
@@ -691,8 +816,8 @@ input::placeholder {
   background: var(--bg);
   z-index: 2000;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  padding: var(--space-4);
+  overflow-y: auto;
 }
 
 .login-card {
@@ -701,6 +826,7 @@ input::placeholder {
   border-radius: var(--radius-xl);
   width: 100%;
   max-width: 400px;
+  margin: auto;
   border: 1px solid var(--border);
   box-shadow: var(--shadow-dropdown);
 }
@@ -791,6 +917,21 @@ input::placeholder {
   margin-top: var(--space-2);
 }
 
+/* Pie del formulario de stock (botón "Registrar Todos los Movimientos") */
+.form-actions {
+  margin-top: var(--space-8);
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-6);
+}
+
+.form-actions .btn-primary {
+  width: 240px;
+  height: 48px;
+  font-size: 16px;
+}
+
 /* ─────────────────────────────────────────────
    WARNING TEXT
    ───────────────────────────────────────────── */
@@ -816,61 +957,323 @@ input::placeholder {
   .main-content {
     padding: var(--space-6);
   }
+
+  /* ── Tablas → tarjetas apiladas (cada celda con su título) ── */
+  .table-cards thead { display: none; }
+
+  .table-cards,
+  .table-cards tbody,
+  .table-cards tr,
+  .table-cards td {
+    display: block;
+    width: 100%;
+  }
+
+  .table-cards tr {
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .table-cards tbody tr:last-child { border-bottom: none; }
+
+  .table-cards td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+    padding: 6px 0;
+    border-bottom: none;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+
+  .table-cards td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    text-align: left;
+    font-size: var(--text-overline);
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--neutral);
+  }
+
+  .table-cards td:not([data-label])::before,
+  .table-cards td.cell-title::before { content: none; }
+
+  .table-cards td[colspan] {
+    justify-content: center;
+    text-align: center;
+  }
+
+  .table-cards td.cell-title {
+    justify-content: flex-start;
+    text-align: left;
+    font-weight: 600;
+    font-size: 14px;
+  }
+
+  /* Usuarios: permisos en columnas (2 en celular, más en tablet) */
+  .table-cards--compact tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    column-gap: var(--space-5);
+  }
+
+  .table-cards--compact td.cell-title,
+  .table-cards--compact td:last-child { grid-column: 1 / -1; }
 }
 
 /* Mobile */
 @media (max-width: 768px) {
+  /* La página scrollea entera (no un panel interno) */
   body {
     flex-direction: column;
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
   }
 
+  /* ── Barra superior: logo + botón Menú; el menú se despliega abajo ── */
   .sidebar {
+    position: sticky;
+    top: 0;
+    z-index: 900;
     width: 100%;
     flex-direction: row;
-    padding: var(--space-3) var(--space-4);
-    overflow-x: auto;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--space-2) var(--space-4);
+    overflow: visible;
     border-right: none;
     border-bottom: 1px solid var(--border);
   }
 
-  .logo { display: none; }
+  .logo {
+    display: flex;
+    align-items: center;
+    margin: 0;
+  }
+
+  .logo img {
+    height: 36px;
+    width: auto;
+    padding: 0;
+  }
+
+  .logo p { display: none; }
+
+  .menu-toggle { display: inline-flex; }
 
   .menu {
-    flex-direction: row;
-    gap: var(--space-1);
-    overflow-x: auto;
+    display: none;
+    flex-basis: 100%;
+  }
+
+  .sidebar.menu-open .menu {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+    padding: var(--space-3) 0 var(--space-2);
+  }
+
+  /* Los botones de admin se suman a la grilla del menú */
+  #admin-tools { display: contents; }
+
+  .sidebar hr {
+    grid-column: 1 / -1;
+    margin: var(--space-1) 0;
+  }
+
+  .menu-footer {
+    grid-column: 1 / -1;
+    margin-top: 0;
+    padding-top: 0;
   }
 
   .nav-btn {
-    white-space: nowrap;
-    font-size: var(--text-caption);
+    min-height: 44px;
     padding: var(--space-2) var(--space-3);
+    font-size: 13px;
+    line-height: 1.25;
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  .nav-btn:hover { transform: none; }
+
+  .nav-btn.active { border-color: rgba(99, 102, 241, 0.3); }
+
+  .menu-footer .nav-btn {
+    width: 100%;
+    justify-content: center;
   }
 
   .status-indicator { display: none; }
 
+  /* ── Contenido ── */
   .main-content {
     padding: var(--space-4);
     max-width: 100%;
+    overflow: visible;
+  }
+
+  header {
+    gap: var(--space-3);
+    margin-bottom: var(--space-5);
   }
 
   header h2 {
     font-size: 18px;
+    min-width: 0;
+  }
+
+  .reloj {
+    flex-shrink: 0;
+    font-size: var(--text-caption);
+    padding: 6px var(--space-3);
+  }
+
+  .nivel-urgencia {
+    padding: var(--space-4);
+    margin-bottom: var(--space-4);
+  }
+
+  /* Dashboard: título arriba, acciones en grilla de 2 y la fecha a lo ancho */
+  .dash-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dash-toolbar-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2);
+  }
+
+  .dash-toolbar-actions .btn-secondary {
+    width: 100%;
+    height: auto;
+    min-height: 44px;
+    padding: var(--space-2) var(--space-3);
+    font-size: 13px;
+    line-height: 1.25;
+    text-align: center;
+  }
+
+  .dash-toolbar-actions .form-group { grid-column: 1 / -1; }
+
+  .dash-toolbar-actions input[type="date"] { width: 100%; }
+
+  .total-row { gap: var(--space-3); }
+
+  /* KPIs en 2 columnas; si queda una sola tarjeta suelta, ocupa todo el ancho */
+  .kpi-grid {
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+
+  .kpi-grid--auto {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kpi-grid--auto > .kpi-card:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+
+  .kpi-card {
+    padding: var(--space-4);
   }
 
   .kpi-value {
     font-size: var(--text-subhead);
   }
 
-  .nivel-urgencia {
-    padding: var(--space-4);
+  /* Formularios: 16px evita el zoom automático de iOS al tocar un input */
+  .input-modern,
+  .search-input,
+  input[type="text"],
+  input[type="email"],
+  input[type="password"],
+  input[type="number"],
+  input[type="date"],
+  select {
+    font-size: 16px;
   }
+
+  input[type="date"] {
+    min-height: 44px;
+  }
+
+  .variation-row input {
+    font-size: 16px !important;
+    height: 38px !important;
+  }
+
+  .form-actions {
+    margin-top: var(--space-6);
+    padding-top: var(--space-4);
+  }
+
+  .form-actions .btn-primary {
+    width: 100%;
+    height: auto;
+    min-height: 48px;
+    line-height: 1.25;
+  }
+
+  /* ── Modales ── */
+  .modal { padding: var(--space-3); }
+
+  .modal-content {
+    width: 100%;
+    padding: var(--space-6) var(--space-4) var(--space-5);
+  }
+
+  .modal-content h2 { font-size: 20px; }
+
+  .close {
+    top: var(--space-3);
+    right: var(--space-3);
+  }
+
+  .perm-grid {
+    grid-template-columns: 1fr;
+    gap: var(--space-3);
+  }
+
+  .drop-zone { padding: var(--space-6) var(--space-4); }
+
+  /* ── Login ── */
+  .login-card { padding: var(--space-8) var(--space-5); }
+
+  /* ── Toasts: a lo ancho abajo, entran desde abajo (no desde el costado) ── */
+  #toast-container {
+    left: var(--space-3);
+    right: var(--space-3);
+    bottom: var(--space-3);
+  }
+
+  .toast {
+    max-width: none;
+    animation-name: toastUp;
+  }
+}
+
+@keyframes toastUp {
+  from { transform: translateY(12px); opacity: 0; }
+  to   { transform: translateY(0); opacity: 1; }
 }
 
 /* Small mobile */
 @media (max-width: 375px) {
   .main-content {
     padding: var(--space-3);
+  }
+
+  .sidebar {
+    padding: var(--space-2) var(--space-3);
   }
 }
 
@@ -1001,6 +1404,33 @@ input::placeholder {
    ───────────────────────────────────────────── */
 .chart-container canvas {
   border-radius: var(--radius-lg);
+}
+
+/* ─────────────────────────────────────────────
+   ARTÍCULOS DEL LOTE DE STOCK
+   ───────────────────────────────────────────── */
+.article-row {
+  background: var(--bg);
+  padding: var(--space-4);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  position: relative;
+}
+
+.article-row > .close {
+  top: 10px;
+  right: 10px;
+}
+
+@media (max-width: 768px) {
+  .article-row.removable {
+    padding-top: var(--space-10);
+  }
+
+  .article-row.removable > .close {
+    top: 4px;
+    right: 4px;
+  }
 }
 
 /* ─────────────────────────────────────────────

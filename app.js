@@ -422,12 +422,13 @@ async function searchStock() {
         variationsText = m.variaciones.map(v => `<span class="badge info" style="font-size: 10px; margin-right: 4px;">${v.nombre}: ${v.valor}</span>`).join('');
       }
 
+      // data-label: título de cada celda cuando la tabla se ve como tarjetas en mobile
       html += `<tr>
-        <td>${date}</td>
-        <td><span class="badge ${m.tipo === 'Ingreso' ? 'interdeposito' : m.tipo === 'Retiro' ? 'retiro' : 'interdeposito'}">${m.tipo}</span></td>
-        <td style="font-weight: 700;">${m.cantidad}</td>
-        <td style="font-size: 11px; color: var(--text-secondary);">${depos}</td>
-        <td>${variationsText}</td>
+        <td data-label="Fecha">${date}</td>
+        <td data-label="Tipo"><span class="badge ${m.tipo === 'Ingreso' ? 'interdeposito' : m.tipo === 'Retiro' ? 'retiro' : 'interdeposito'}">${m.tipo}</span></td>
+        <td data-label="Cant." style="font-weight: 700;">${m.cantidad}</td>
+        <td data-label="Origen/Destino" style="font-size: 11px; color: var(--text-secondary);">${depos}</td>
+        <td data-label="Detalle"><div>${variationsText}</div></td>
       </tr>`;
     });
     
@@ -448,13 +449,13 @@ function addArticleRow() {
   const articleId = `article-${Date.now()}-${articleCounter++}`;
   
   const row = document.createElement('div');
-  row.className = 'article-row';
+  // 'removable': filas extra con botón ✕ (en mobile dejan lugar arriba para la ✕)
+  row.className = container.children.length > 0 ? 'article-row removable' : 'article-row';
   row.id = articleId;
-  row.style = 'background: var(--bg); padding: var(--space-4); border-radius: var(--radius-lg); border: 1px solid var(--border); position: relative;';
-  
+
   row.innerHTML = `
-    ${container.children.length > 0 ? `<button type="button" class="close" onclick="this.parentElement.remove()" style="top: 10px; right: 10px;">&times;</button>` : ''}
-    <div style="display: grid; grid-template-columns: 2fr 1fr; gap: var(--space-4); margin-bottom: var(--space-4);">
+    ${container.children.length > 0 ? `<button type="button" class="close" onclick="this.parentElement.remove()" aria-label="Quitar movimiento">&times;</button>` : ''}
+    <div style="display: grid; grid-template-columns: 2fr 1fr; gap: var(--space-4); align-items: end; margin-bottom: var(--space-4);">
       <div class="form-group">
         <label>SKU del Producto</label>
         <input type="text" class="sm-sku" required placeholder="Ej: F-100-NE">
@@ -467,7 +468,7 @@ function addArticleRow() {
 
     <!-- Variaciones para este artículo -->
     <div style="margin-top: var(--space-4); padding-top: var(--space-3); border-top: 1px dashed var(--border);">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-2);">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-2);">
         <label style="font-weight: 600; font-size: 13px; color: var(--text-secondary);">Variaciones (Opcional)</label>
         <button type="button" class="btn-small info" onclick="addVariationRow(this)">+ Agregar Variación</button>
       </div>
@@ -583,13 +584,13 @@ async function loadAdminUsers() {
   users.forEach(u => {
     html += `
       <tr>
-        <td>${u.email}</td>
-        <td><label class="switch"><input type="checkbox" ${u.is_admin ? 'checked' : ''} onchange="togglePerm('${u.id}', 'is_admin', this.checked)"><span class="slider"></span></label></td>
-        <td><label class="switch"><input type="checkbox" ${u.permiso_carga_trabajo ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_carga_trabajo', this.checked)"><span class="slider"></span></label></td>
-        <td><label class="switch"><input type="checkbox" ${u.permiso_carga_manual ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_carga_manual', this.checked)"><span class="slider"></span></label></td>
-        <td><label class="switch"><input type="checkbox" ${u.permiso_reinicio_metricas ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_reinicio_metricas', this.checked)"><span class="slider"></span></label></td>
-        <td><label class="switch"><input type="checkbox" ${u.permiso_stock ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_stock', this.checked)"><span class="slider"></span></label></td>
-        <td>
+        <td class="cell-title" data-label="Email">${u.email}</td>
+        <td data-label="Admin"><label class="switch"><input type="checkbox" ${u.is_admin ? 'checked' : ''} onchange="togglePerm('${u.id}', 'is_admin', this.checked)"><span class="slider"></span></label></td>
+        <td data-label="Carga"><label class="switch"><input type="checkbox" ${u.permiso_carga_trabajo ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_carga_trabajo', this.checked)"><span class="slider"></span></label></td>
+        <td data-label="Manual"><label class="switch"><input type="checkbox" ${u.permiso_carga_manual ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_carga_manual', this.checked)"><span class="slider"></span></label></td>
+        <td data-label="Reinicio"><label class="switch"><input type="checkbox" ${u.permiso_reinicio_metricas ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_reinicio_metricas', this.checked)"><span class="slider"></span></label></td>
+        <td data-label="Stock"><label class="switch"><input type="checkbox" ${u.permiso_stock ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_stock', this.checked)"><span class="slider"></span></label></td>
+        <td data-label="Acción">
           <div style="display: flex; gap: var(--space-2);">
             <button class="btn-small info" onclick="openUserModal('${u.id}')" title="Editar Usuario">✏️</button>
             <button class="btn-small danger" onclick="deleteUser('${u.id}', '${u.email}')" title="Eliminar Usuario">🗑️</button>
@@ -671,6 +672,22 @@ function showToast(message, type = 'success') {
 
 function openModal(id) { document.getElementById(id).classList.add('active'); }
 function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+
+// Menú desplegable de la barra superior (solo se ve en mobile)
+function toggleMenu(forceOpen) {
+  const sidebar = document.querySelector('.sidebar');
+  const btn = document.getElementById('menu-toggle');
+  if (!sidebar) return;
+  const open = typeof forceOpen === 'boolean' ? forceOpen : !sidebar.classList.contains('menu-open');
+  sidebar.classList.toggle('menu-open', open);
+  btn?.setAttribute('aria-expanded', String(open));
+  btn?.setAttribute('aria-label', open ? 'Cerrar menú' : 'Abrir menú');
+}
+
+// Al elegir una opción del menú, se cierra solo
+document.getElementById('sidebar-menu')?.addEventListener('click', (e) => {
+  if (e.target.closest('.nav-btn')) toggleMenu(false);
+});
 
 function switchView(viewId, btnElement, titleText) {
   if (viewId === 'view-admin') loadAdminUsers();
@@ -1079,17 +1096,19 @@ async function renderRecentMovements() {
 
       return `
         <tr>
-          <td>${fecha}</td>
-          <td>
-            <strong style="color: var(--primary); cursor: pointer;" 
-                    onclick="document.getElementById('stock-search-input').value='${m.sku}'; openModal('stockSearchModal'); searchStock();">
-              ${m.sku}
-            </strong>
-            ${varHtml}
+          <td data-label="Fecha/Hora">${fecha}</td>
+          <td data-label="SKU">
+            <div>
+              <strong style="color: var(--primary); cursor: pointer;"
+                      onclick="document.getElementById('stock-search-input').value='${m.sku}'; openModal('stockSearchModal'); searchStock();">
+                ${m.sku}
+              </strong>
+              ${varHtml}
+            </div>
           </td>
-          <td><span class="${typeClass}">${m.tipo}</span></td>
-          <td style="font-weight: 600;">${m.cantidad}</td>
-          <td style="font-size: 12px; color: var(--text-secondary);">${depos}</td>
+          <td data-label="Tipo"><span class="${typeClass}">${m.tipo}</span></td>
+          <td data-label="Cant." style="font-weight: 600;">${m.cantidad}</td>
+          <td data-label="Depósitos" style="font-size: 12px; color: var(--text-secondary);">${depos}</td>
         </tr>
       `;
     }).join('');
