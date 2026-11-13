@@ -4,8 +4,13 @@
 //  leyendo y parseando los PDFs guardados en Google Drive.
 //
 //  Body (POST): { "date": "29-06" }   // o "2026-06-29"
+//               { "date": "29-06", "debug": true }  // agrega el texto crudo del PDF
 //  Respuesta:   { "fecha": "29-06", "total": 8,
-//                 "rows": [ { "nombre": "...", "destino": "...", "tracking": "..." } ] }
+//                 "rows": [ { "nombre": "...", "destino": "...", "tracking": "...",
+//                             "formato": "nuevo" | "viejo" } ] }
+//
+//  Soporta los dos diseños de etiqueta: el viejo (con "Destinatario:" y
+//  "N° de seguimiento:") y el nuevo (julio 2026, sin esas etiquetas).
 //
 //  Deploy: Supabase Dashboard → Edge Functions → New function → pegar este código.
 //  No requiere secrets (la cuenta de servicio va embebida, igual que en el resto del repo).
@@ -107,7 +112,11 @@ async function pdfToLines(buf: Uint8Array): Promise<string[]> {
 
 const HEADER_TOKENS = ["DOMICILIO", "SUCURSAL", "ESTANDAR", "EXPRESS", "EXPRESO", "PRIORITARIO", "ECONOMICO", "PRIORITY", "NORMAL"];
 
-function parseLabel(lines: string[]) {
+const SOLO_DIGITOS = /^\d{12,20}$/;
+const TOKEN_SERVICIO = /^(\d{1,4}\s+)?(ENCOMIENDA|ECOMMERCE|PAQUETE|SOBRE|CARGA|DOMICILIO|SUCURSAL|ESTANDAR|EST[ÁA]NDAR|EXPRESS|EXPRESO|PRIORITARIO|ECON[ÓO]MICO|NORMAL|PRIORITY|URGENTE)$/i;
+
+// ── Formato VIEJO: trae "Destinatario:" y "N° de seguimiento:" ──
+function parseFormatoViejo(lines: string[]) {
   const joined = lines.join("\n");
   const trk = joined.match(/N[°ºo]?\s*de\s*seguimiento:\s*([0-9]{8,})/i);
   const tracking = trk ? trk[1] : "";
@@ -142,7 +151,95 @@ function parseLabel(lines: string[]) {
   let destino = addrLines.join(", ");
   if (extra.length) destino += (destino ? " — " : "") + extra.join(" - ");
 
-  return { nombre, destino, tracking };
+  return { nombre, destino, tracking, formato: "viejo" };
+}
+
+// ── Formato NUEVO (rediseño de la etiqueta, julio 2026) ──
+//   0 | 35 ENCOMIENDA            ← nombre del servicio, partido en 2 líneas
+//   1 | ECOMMERCE
+//   2 | BELEN BARCOS             ← destinatario (ya no viene "Destinatario:")
+//   3 | TENIENTE GIMENEZ 3169    ← calle (la etiqueta la corta en varias líneas)
+//   4 | Parana 3107 / Entre Rios ← localidad CP / provincia
+//   5 | Observaciones:           ← fin del bloque del destinatario
+//   ... el N° de seguimiento aparece suelto, como una línea de solo dígitos.
+const norm = (s: string) => (s || "").replace(/\s+/g, "").toUpperCase();
+
+// Cuántas líneas ocupa la cabecera del servicio. La etiqueta repite ese nombre
+// más abajo en una sola línea ("35 ENCOMIENDA ECOMMERCE"), así que consumimos
+// líneas mientras sigan siendo prefijo de esa repetición: así no dependemos de
+// una lista fija de servicios.
+function inicioDestinatario(lines: string[], fin: number): number {
+  const cabecera = norm(lines[0]);
+  const servicio = cabecera
+    ? lines.slice(fin).map(norm).find((l) => l.length > cabecera.length && l.startsWith(cabecera))
+    : undefined;
+
+  let i = 0;
+  if (servicio) {
+    let acc = "";
+    while (i < fin) {
+      const next = acc + norm(lines[i]);
+      if (!servicio.startsWith(next)) break;
+      acc = next;
+      i++;
+      if (acc === servicio) break;
+    }
+  }
+  if (i === 0) while (i < fin && TOKEN_SERVICIO.test(lines[i].trim())) i++;
+  // Si nos comimos todas las líneas, la heurística falló: mejor no descartar nada.
+  return i >= fin ? 0 : i;
+}
+
+// Las líneas de calle vienen cortadas por el ancho de la etiqueta: se unen con
+// espacio. La última es "Localidad CP / Provincia" y va separada por coma.
+function armarDestino(partes: string[]): string {
+  const limpias = partes.map((l) => l.trim()).filter(Boolean);
+  if (!limpias.length) return "";
+  const ultima = limpias.pop()!;
+  const calle = limpias
+    .join(" ")
+    .replace(/\s+,/g, ",")
+    .replace(/,(?=\S)/g, ", ")
+    .replace(/^,\s*/, "")
+    .trim();
+  return calle ? `${calle}, ${ultima}` : ultima;
+}
+
+function buscarTracking(lines: string[]): string {
+  const suelto = lines.find((l) => SOLO_DIGITOS.test(l.replace(/\s/g, "")));
+  if (suelto) return suelto.replace(/\s/g, "");
+  const m = lines.join("\n").match(/\b(\d{12,20})\b/);
+  return m ? m[1] : "";
+}
+
+function parseFormatoNuevo(lines: string[]) {
+  const obsIdx = lines.findIndex((l) => /^Observaciones\b/i.test(l));
+  const fin = obsIdx >= 0 ? obsIdx : Math.min(lines.length, 6);
+
+  const ini = inicioDestinatario(lines, fin);
+  const nombre = (lines[ini] || "").trim();
+  let destino = armarDestino(lines.slice(ini + 1, fin));
+
+  // Observaciones suele venir vacío, pero si trae texto es dato útil del pedido.
+  if (obsIdx >= 0) {
+    let obs = lines[obsIdx].replace(/^Observaciones:?\s*/i, "").trim();
+    const sig = lines[obsIdx + 1];
+    if (!obs && sig && !/^(Id:|REMITENTE|N[°ºo]?\s*de\s*Bulto)/i.test(sig)) obs = sig.trim();
+    if (obs) destino += (destino ? " — " : "") + obs;
+  }
+
+  return { nombre, destino, tracking: buscarTracking(lines), formato: "nuevo" };
+}
+
+function parseLabel(lines: string[]) {
+  const esViejo = lines.some((l) => /^Destinatario:/i.test(l) || /N[°ºo]?\s*de\s*seguimiento:/i.test(l));
+  const parsed = esViejo ? parseFormatoViejo(lines) : parseFormatoNuevo(lines);
+  // Red de seguridad: si el formato detectado no sacó nada, probamos con el otro.
+  if (!parsed.nombre && !parsed.tracking) {
+    const alterno = esViejo ? parseFormatoNuevo(lines) : parseFormatoViejo(lines);
+    if (alterno.nombre || alterno.tracking) return alterno;
+  }
+  return parsed;
 }
 
 // "2026-06-29" | "29-06-2026" | "29-06"  → "29-06"
@@ -188,8 +285,11 @@ Deno.serve(async (req: Request) => {
     for (const pdf of pdfs) {
       try {
         const buf = await downloadFile(token, pdf.id);
-        const parsed = parseLabel(await pdfToLines(buf));
-        rows.push({ ...parsed, archivo: pdf.name });
+        const lines = await pdfToLines(buf);
+        const parsed = parseLabel(lines);
+        // Con { "debug": true } devuelve el texto crudo del PDF: sirve para
+        // ajustar el parser la próxima vez que Andreani cambie la etiqueta.
+        rows.push({ ...parsed, archivo: pdf.name, ...(body.debug ? { lines } : {}) });
       } catch (e) {
         rows.push({ nombre: "", destino: "(error al leer)", tracking: "", archivo: pdf.name, error: String(e) });
       }

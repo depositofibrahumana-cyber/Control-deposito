@@ -835,6 +835,14 @@ async function generarExcelAndreani() {
       return;
     }
 
+    // Si las etiquetas no se pudieron leer, avisamos en vez de bajar un Excel vacío:
+    // suele significar que Andreani cambió el diseño y hay que ajustar el parser.
+    const ilegibles = rows.filter(r => !r.tracking && !r.nombre).length;
+    if (ilegibles === rows.length) {
+      showToast(`No se pudo leer ninguna de las ${rows.length} etiquetas del ${folderName}. ¿Cambió el diseño de Andreani?`, 'error');
+      return;
+    }
+
     // Armar hoja: Nombre | Destino | N. de seguimiento
     const aoa = [
       ['Nombre', 'Destino', 'N. de seguimiento'],
@@ -853,7 +861,11 @@ async function generarExcelAndreani() {
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, `ANDREANI ${folderName}`);
     XLSX.writeFile(wb, `ANDREANI ${folderName}.xlsx`);
-    showToast(`Excel generado: ${rows.length} envíos del ${folderName}.`, 'success');
+    showToast(
+      `Excel generado: ${rows.length} envíos del ${folderName}.` +
+      (ilegibles ? ` ⚠️ ${ilegibles} etiqueta(s) sin leer.` : ''),
+      ilegibles ? 'info' : 'success'
+    );
   } catch (err) {
     console.error('Error Excel Andreani:', err);
     showToast('⚠️ Error: ' + err.message, 'error');
