@@ -80,6 +80,8 @@ Supabase → SQL Editor (no hay CLI ni deploy automático). En `stock_movimiento
 `creado_por` / `creado_por_email` con un trigger, y RLS deja borrar un movimiento solo a quien lo
 cargó o a un admin (`es_admin()`). El nombre que se muestra es `profiles.nombre_usuario` (lo edita
 el admin en Administración); los demás usuarios lo leen por la función `nombres_usuarios()`.
+En `profiles`, solo un admin puede crear/modificar/borrar (políticas restrictivas); `manage-users`
+escribe con la service role key y `handle_new_user` corre como postgres, así que no les afecta.
 
 ### Edge Functions (Deno)
 
@@ -155,6 +157,9 @@ usar la de tu propio proyecto.
 
 - El modal **"Registro Manual"** de envíos quedó **desconectado del display** cuando se pasó al
   conteo en vivo desde Drive. Si se retoma la carga manual, hay que reconectarlo.
+- `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
+  usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
+  Borrar/editar sí está restringido (dueño o admin).
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).
   Si Andreani vuelve a cambiar el diseño, el Excel sale vacío: usar el modo `debug` de la función
   para ver el texto crudo y ajustar el parser (ver su `DEPLOY.md`).
