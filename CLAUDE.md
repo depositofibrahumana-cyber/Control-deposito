@@ -78,7 +78,8 @@ si hay sesión, el `access_token` del usuario.
 **Cambios de base (SQL):** van en `supabase/migrations/*.sql` y se corren **a mano** en
 Supabase → SQL Editor (no hay CLI ni deploy automático). En `stock_movimientos`, la base completa
 `creado_por` / `creado_por_email` con un trigger, y RLS deja borrar un movimiento solo a quien lo
-cargó o a un admin (`es_admin()`).
+cargó o a un admin (`es_admin()`). El nombre que se muestra es `profiles.nombre_usuario` (lo edita
+el admin en Administración); los demás usuarios lo leen por la función `nombres_usuarios()`.
 
 ### Edge Functions (Deno)
 

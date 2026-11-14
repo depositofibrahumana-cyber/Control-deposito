@@ -1486,6 +1486,17 @@ input::placeholder {
   color: var(--text-primary);
 }
 
+/* Administración: cuenta sin nombre de usuario cargado */
+.sin-definir {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+/* En tarjetas compactas (mobile) el nombre ocupa todo el ancho */
+@media (max-width: 1024px) {
+  .table-cards--compact td.cell-usuario { grid-column: 1 / -1; }
+}
+
 .data-table td.mov-acciones {
   width: 1%;
   white-space: nowrap;

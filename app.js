@@ -604,6 +604,9 @@ async function loadAdminUsers() {
     html += `
       <tr>
         <td class="cell-title" data-label="Email">${u.email}</td>
+        <td class="cell-usuario" data-label="Usuario">${u.nombre_usuario
+          ? `<span class="mov-autor">${u.nombre_usuario}</span>`
+          : '<span class="sin-definir" title="Se muestra la parte del email antes de la @">Sin definir</span>'}</td>
         <td data-label="Admin"><label class="switch"><input type="checkbox" ${u.is_admin ? 'checked' : ''} onchange="togglePerm('${u.id}', 'is_admin', this.checked)"><span class="slider"></span></label></td>
         <td data-label="Carga"><label class="switch"><input type="checkbox" ${u.permiso_carga_trabajo ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_carga_trabajo', this.checked)"><span class="slider"></span></label></td>
         <td data-label="Manual"><label class="switch"><input type="checkbox" ${u.permiso_carga_manual ? 'checked' : ''} onchange="togglePerm('${u.id}', 'permiso_carga_manual', this.checked)"><span class="slider"></span></label></td>
@@ -639,6 +642,7 @@ async function openUserModal(userId = null) {
     const u = profiles.find(p => p.id === userId);
     if (u) {
       document.getElementById('user-email').value = u.email;
+      document.getElementById('user-nombre').value = u.nombre_usuario || '';
       document.getElementById('user-is-admin').checked = u.is_admin;
       document.getElementById('user-perm-stock').checked = u.permiso_stock;
       document.getElementById('user-perm-carga').checked = u.permiso_carga_trabajo;
@@ -1090,10 +1094,31 @@ function initEventListeners() {
         permiso_reinicio_metricas: document.getElementById('user-perm-reinicio').checked
       };
 
+      const nombreUsuario = document.getElementById('user-nombre').value;
+
       try {
         const action = id ? 'update' : 'create';
         showToast(id ? 'Actualizando...' : 'Creando...', 'info');
+
+        // Al editar, guardamos primero el nombre: si está repetido, no se toca nada más
+        if (id) await updateNombreUsuario(id, nombreUsuario);
+
         await manageUser(action, userData);
+
+        // Cuenta nueva: el perfil recién existe ahora, lo buscamos por email
+        if (!id && nombreUsuario.trim()) {
+          try {
+            const nuevo = await getProfileByEmail(email);
+            if (!nuevo) throw new Error('no se encontró el perfil nuevo');
+            await updateNombreUsuario(nuevo.id, nombreUsuario);
+          } catch (errNombre) {
+            showToast('Usuario creado, pero no se guardó el nombre de usuario: ' + errNombre.message + '. Editalo desde la lista.', 'error');
+            closeModal('userModal');
+            loadAdminUsers();
+            return;
+          }
+        }
+
         showToast(`Usuario ${id ? 'actualizado' : 'creado'} correctamente`);
         closeModal('userModal');
         loadAdminUsers();
@@ -1104,13 +1129,17 @@ function initEventListeners() {
   }
 }
 
-// Nombre corto a mostrar del usuario que cargó el movimiento (parte antes de la @)
+// { id de cuenta → nombre de usuario } (lo define el admin en Administración)
+let nombresUsuarios = {};
+
+// Nombre a mostrar del usuario que cargó el movimiento
 function autorDeMovimiento(m) {
   // creado_por_email lo completa la base (ver supabase/migrations). Si todavía no
   // está, al menos reconocemos los movimientos propios por el id.
   const email = m.creado_por_email ||
     (m.creado_por && m.creado_por === currentUser?.id ? currentUser.email : '');
-  return email ? { corto: email.split('@')[0], completo: email } : null;
+  const nombre = (m.creado_por && nombresUsuarios[m.creado_por]) || (email ? email.split('@')[0] : '');
+  return nombre ? { corto: nombre, completo: email || nombre } : null;
 }
 
 // Solo el que cargó el movimiento o un administrador lo puede eliminar
@@ -1147,7 +1176,17 @@ async function renderRecentMovements() {
   if (!table) return;
 
   try {
-    const movs = await getRecentStockMovements(20);
+    // Los nombres son opcionales: si la función todavía no existe en la base,
+    // seguimos con el email como respaldo.
+    const [movs, nombres] = await Promise.all([
+      getRecentStockMovements(20),
+      getNombresUsuarios().catch(err => {
+        console.warn('Sin nombres de usuario (¿falta correr la migración?):', err.message);
+        return null;
+      })
+    ]);
+    if (nombres) nombresUsuarios = nombres;
+
     if (movs.length === 0) {
       table.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 20px; color: var(--neutral);">No hay actividad reciente registrada</td></tr>';
       return;

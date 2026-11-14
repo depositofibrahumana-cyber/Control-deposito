@@ -112,6 +112,33 @@ async function updateProfilePermissions(userId, patch) {
   });
 }
 
+async function getProfileByEmail(email) {
+  const rows = await sbFetch(`profiles?email=eq.${encodeURIComponent(email)}&limit=1`, { method: 'GET' });
+  return rows[0] || null;
+}
+
+// Nombre de usuario de una cuenta (solo el admin). Vacío = sin definir.
+async function updateNombreUsuario(userId, nombre) {
+  const valor = (nombre || '').trim() || null;
+  try {
+    return await updateProfilePermissions(userId, { nombre_usuario: valor });
+  } catch (err) {
+    if (/profiles_nombre_usuario_unico|duplicate key/i.test(err.message)) {
+      throw new Error(`El nombre de usuario "${valor}" ya lo usa otra cuenta`);
+    }
+    throw err;
+  }
+}
+
+// { id → nombre visible } de todas las cuentas, para mostrar quién cargó cada
+// movimiento. Usa la función nombres_usuarios() (ver supabase/migrations).
+async function getNombresUsuarios() {
+  const rows = await sbFetch('rpc/nombres_usuarios', { method: 'POST', body: '{}' });
+  const mapa = {};
+  (rows || []).forEach(r => { mapa[r.id] = r.nombre; });
+  return mapa;
+}
+
 async function manageUser(action, userData) {
   // action: 'create', 'update', 'delete'
   // userData: { id, email, password, is_admin, ... }
