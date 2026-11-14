@@ -75,6 +75,11 @@ si hay sesión, el `access_token` del usuario.
 > Los **envíos** NO salen de una tabla: se cuentan en vivo desde Drive (Edge Function). Lo que
 > sí vive en `jornadas` son los **errores** y los **movimientos internos**.
 
+**Cambios de base (SQL):** van en `supabase/migrations/*.sql` y se corren **a mano** en
+Supabase → SQL Editor (no hay CLI ni deploy automático). En `stock_movimientos`, la base completa
+`creado_por` / `creado_por_email` con un trigger, y RLS deja borrar un movimiento solo a quien lo
+cargó o a un admin (`es_admin()`).
+
 ### Edge Functions (Deno)
 
 | Función | Qué hace |

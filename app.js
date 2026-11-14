@@ -1104,6 +1104,44 @@ function initEventListeners() {
   }
 }
 
+// Nombre corto a mostrar del usuario que cargó el movimiento (parte antes de la @)
+function autorDeMovimiento(m) {
+  // creado_por_email lo completa la base (ver supabase/migrations). Si todavía no
+  // está, al menos reconocemos los movimientos propios por el id.
+  const email = m.creado_por_email ||
+    (m.creado_por && m.creado_por === currentUser?.id ? currentUser.email : '');
+  return email ? { corto: email.split('@')[0], completo: email } : null;
+}
+
+// Solo el que cargó el movimiento o un administrador lo puede eliminar
+function puedeEliminarMovimiento(m) {
+  if (!m.id) return false;
+  if (currentProfile?.is_admin) return true;
+  return !!m.creado_por && m.creado_por === currentUser?.id;
+}
+
+async function eliminarMovimientoStock(id, btn) {
+  if (!confirm('¿Eliminar este movimiento de stock? El stock del SKU se recalcula sin él. No se puede deshacer.')) return;
+
+  if (btn) btn.disabled = true;
+  try {
+    const ok = await deleteStockMovimiento(id);
+    if (!ok) {
+      showToast('No se pudo eliminar: solo quien cargó el movimiento o un administrador puede hacerlo', 'error');
+      return;
+    }
+    showToast('Movimiento eliminado');
+    renderRecentMovements();
+    if (document.getElementById('stockSearchModal').classList.contains('active')) {
+      searchStock();
+    }
+  } catch (err) {
+    showToast('Error al eliminar: ' + err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function renderRecentMovements() {
   const table = document.getElementById('recent-movements-table');
   if (!table) return;
@@ -1111,7 +1149,7 @@ async function renderRecentMovements() {
   try {
     const movs = await getRecentStockMovements(20);
     if (movs.length === 0) {
-      table.innerHTML = '<tr><td colspan="5" style="text-align: center; padding: 20px; color: var(--neutral);">No hay actividad reciente registrada</td></tr>';
+      table.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 20px; color: var(--neutral);">No hay actividad reciente registrada</td></tr>';
       return;
     }
 
@@ -1133,8 +1171,26 @@ async function renderRecentMovements() {
         </div>`;
       }
 
+      const autor = autorDeMovimiento(m);
+      const autorHtml = autor
+        ? `<span class="mov-autor" title="${autor.completo}">${autor.corto}</span>`
+        : '<span style="color: var(--neutral);">—</span>';
+
+      const accionHtml = puedeEliminarMovimiento(m) ? `
+        <button type="button" class="btn-remove" onclick="eliminarMovimientoStock('${m.id}', this)"
+                aria-label="Eliminar movimiento de ${m.sku}">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6M14 11v6" />
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+          </svg>
+          <span>Eliminar</span>
+        </button>` : '';
+
       return `
         <tr>
+          <td data-label="Usuario">${autorHtml}</td>
           <td data-label="Fecha/Hora">${fecha}</td>
           <td data-label="SKU">
             <div>
@@ -1148,11 +1204,12 @@ async function renderRecentMovements() {
           <td data-label="Tipo"><span class="${typeClass}">${m.tipo}</span></td>
           <td data-label="Cant." style="font-weight: 600;">${m.cantidad}</td>
           <td data-label="Depósitos" style="font-size: 12px; color: var(--text-secondary);">${depos}</td>
+          <td class="mov-acciones">${accionHtml}</td>
         </tr>
       `;
     }).join('');
   } catch (err) {
-    table.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--danger);">Error al cargar actividad: ${err.message}</td></tr>`;
+    table.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--danger);">Error al cargar actividad: ${err.message}</td></tr>`;
   }
 }
 

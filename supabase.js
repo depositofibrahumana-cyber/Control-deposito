@@ -251,6 +251,17 @@ async function getRecentStockMovements(limit = 20) {
   return await sbFetch(`stock_movimientos?order=fecha.desc&limit=${limit}`, { method: 'GET' });
 }
 
+// Elimina UN movimiento de stock. La regla (solo el que lo cargó o un admin)
+// la hace cumplir la base con RLS; acá solo detectamos si no se borró nada.
+async function deleteStockMovimiento(id) {
+  // Con 'return=representation' Supabase devuelve las filas borradas.
+  // Si RLS no lo permite, no da error: devuelve [] y la fila sigue ahí.
+  const borradas = await sbFetch(`stock_movimientos?id=eq.${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+  return Array.isArray(borradas) && borradas.length > 0;
+}
+
 async function truncateStockMovimientos() {
   // Supabase rechaza un DELETE sin WHERE ("DELETE requires a WHERE clause").
   // Este filtro (fecha nula o no nula) abarca todas las filas y cumple esa regla.

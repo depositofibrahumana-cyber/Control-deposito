@@ -1472,6 +1472,38 @@ input::placeholder {
   box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25);
 }
 
+/* Sin esto, en una celda angosta el ícono se achica hasta desaparecer */
+.btn-remove svg { flex-shrink: 0; }
+
+.btn-remove:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Última Actividad de Stock: usuario que cargó y botón Eliminar */
+.mov-autor {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.data-table td.mov-acciones {
+  width: 1%;
+  white-space: nowrap;
+  text-align: right;
+}
+
+/* Mismo corte en que .table-cards pasa a tarjetas */
+@media (max-width: 1024px) {
+  .table-cards td.mov-acciones {
+    width: 100%;
+    justify-content: flex-end;
+    padding-top: var(--space-2);
+  }
+
+  /* Sin permiso para eliminar: no dejamos un renglón vacío en la tarjeta */
+  .table-cards td.mov-acciones:empty { display: none; }
+}
+
 @media (max-width: 768px) {
   /* Área táctil cómoda (≥ 44px) para quitar un movimiento */
   .article-head {
