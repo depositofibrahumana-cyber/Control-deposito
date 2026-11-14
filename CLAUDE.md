@@ -82,6 +82,8 @@ cargó o a un admin (`es_admin()`). El nombre que se muestra es `profiles.nombre
 el admin en Administración); los demás usuarios lo leen por la función `nombres_usuarios()`.
 En `profiles`, solo un admin puede crear/modificar/borrar (políticas restrictivas); `manage-users`
 escribe con la service role key y `handle_new_user` corre como postgres, así que no les afecta.
+Al borrar una cuenta se conserva el historial: `audit_logs.user_id` no tiene FK (guarda el id) y
+`stock_movimientos.creado_por` es `ON DELETE SET NULL` (queda `creado_por_email`).
 
 ### Edge Functions (Deno)
 
