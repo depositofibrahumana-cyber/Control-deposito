@@ -9,7 +9,7 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css?v=4">
+  <link rel="stylesheet" href="style.css?v=5">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -191,29 +191,32 @@
             Buscar SKU</button>
         </div>
 
-        <form id="stock-move-form" class="form-modern">
+        <!-- novalidate: la validación (campos obligatorios y formato del SKU) la hace app.js
+             y muestra el error debajo de cada campo -->
+        <form id="stock-move-form" class="form-modern" novalidate>
           <!-- Configuración Común (Se aplica a todos los artículos) -->
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-4); align-items: end; padding-bottom: var(--space-4); border-bottom: 1px solid var(--border);">
+          <div class="stock-cabecera" style="padding-bottom: var(--space-4); border-bottom: 1px solid var(--border);">
             <div class="form-group">
               <label for="sm-tipo">Tipo de Movimiento</label>
               <select id="sm-tipo" required onchange="toggleStockFormFields()">
+                <option value="" selected disabled>Elegí el tipo…</option>
                 <option value="Ingreso">Ingreso (Carga Inicial/Compra)</option>
-                <option value="Interdeposito" selected>Interdepósito</option>
+                <option value="Interdeposito">Interdepósito</option>
                 <option value="Retiro">Retiro / Venta</option>
               </select>
             </div>
-            <div class="form-group" id="group-origen">
+            <div class="form-group hidden" id="group-origen">
               <label for="sm-origen">Depósito Origen</label>
               <select id="sm-origen">
-                <option value="">N/A</option>
+                <option value="">Elegí el depósito…</option>
                 <option value="Gaona 3735">Gaona 3735</option>
                 <option value="Concordia 926">Concordia 926</option>
               </select>
             </div>
-            <div class="form-group" id="group-destino">
+            <div class="form-group hidden" id="group-destino">
               <label for="sm-destino">Depósito Destino</label>
               <select id="sm-destino">
-                <option value="">N/A</option>
+                <option value="">Elegí el depósito…</option>
                 <option value="Gaona 3735">Gaona 3735</option>
                 <option value="Concordia 926">Concordia 926</option>
               </select>
@@ -276,7 +279,7 @@
 
         <div class="search-row">
           <label for="stock-search-input" class="sr-only">Buscar por SKU</label>
-          <input type="text" id="stock-search-input" placeholder="Ingresar SKU..." class="search-input"
+          <input type="text" id="stock-search-input" placeholder="Ej: FIT0135" maxlength="7" autocomplete="off" class="search-input"
             style="flex-grow: 1;" aria-label="SKU para buscar stock">
           <button class="btn-primary" onclick="searchStock()" style="width: auto;"
             aria-label="Ejecutar búsqueda de stock">Buscar</button>
@@ -320,6 +323,74 @@
           <span style="font-size: 32px; display: block; margin-bottom: var(--space-4);">🔍</span>
           Ingresa un SKU para ver los detalles.
         </div>
+      </div>
+    </div>
+
+    <!-- Modal: Editar un movimiento de stock (solo administrador) -->
+    <div id="stockEditModal" class="modal" role="dialog" aria-labelledby="stockEditTitle" aria-modal="true">
+      <div class="modal-content" style="max-width: 640px;">
+        <span class="close" onclick="closeModal('stockEditModal')" role="button"
+          aria-label="Cerrar modal">&times;</span>
+        <h2 id="stockEditTitle">Editar Movimiento</h2>
+        <p id="stockEditSub">Corregí los datos del movimiento.</p>
+
+        <form id="stock-edit-form" class="form-modern" novalidate>
+          <input type="hidden" id="se-id">
+          <div class="stock-cabecera">
+            <div class="form-group">
+              <label for="se-tipo">Tipo de Movimiento</label>
+              <select id="se-tipo" required onchange="toggleStockEditFields()">
+                <option value="" disabled>Elegí el tipo…</option>
+                <option value="Ingreso">Ingreso (Carga Inicial/Compra)</option>
+                <option value="Interdeposito">Interdepósito</option>
+                <option value="Retiro">Retiro / Venta</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="se-origen">Depósito Origen</label>
+              <select id="se-origen">
+                <option value="">Elegí el depósito…</option>
+                <option value="Gaona 3735">Gaona 3735</option>
+                <option value="Concordia 926">Concordia 926</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="se-destino">Depósito Destino</label>
+              <select id="se-destino">
+                <option value="">Elegí el depósito…</option>
+                <option value="Gaona 3735">Gaona 3735</option>
+                <option value="Concordia 926">Concordia 926</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="stock-articulo">
+            <div class="form-group">
+              <label for="se-sku">SKU del Producto</label>
+              <input type="text" id="se-sku" class="sm-sku" required maxlength="7" autocomplete="off"
+                spellcheck="false" placeholder="Ej: FIT0135" aria-describedby="se-sku-ayuda">
+              <small class="campo-ayuda" id="se-sku-ayuda">FIT + 4 números</small>
+            </div>
+            <div class="form-group">
+              <label for="se-cantidad">Cantidad Total</label>
+              <input type="number" id="se-cantidad" class="sm-cantidad" required min="1" step="1" placeholder="0">
+            </div>
+          </div>
+
+          <div class="stock-variaciones">
+            <div class="stock-variaciones-head">
+              <label>Variaciones (Opcional)</label>
+              <button type="button" class="btn-small info" onclick="addVariationRow(this)">+ Agregar Variación</button>
+            </div>
+            <div class="variations-container" style="display: flex; flex-direction: column; gap: var(--space-2);">
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn-secondary" onclick="closeModal('stockEditModal')">Cancelar</button>
+            <button type="submit" class="btn-primary">Guardar Cambios</button>
+          </div>
+        </form>
       </div>
     </div>
 
@@ -489,8 +560,8 @@
   <!-- Notificaciones Toast -->
   <div id="toast-container"></div>
 
-  <script src="supabase.js?v=3"></script>
-  <script src="app.js?v=5"></script>
+  <script src="supabase.js?v=4"></script>
+  <script src="app.js?v=6"></script>
 </body>
 
 </html>

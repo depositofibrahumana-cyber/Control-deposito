@@ -77,8 +77,9 @@ si hay sesión, el `access_token` del usuario.
 
 **Cambios de base (SQL):** van en `supabase/migrations/*.sql` y se corren **a mano** en
 Supabase → SQL Editor (no hay CLI ni deploy automático). En `stock_movimientos`, la base completa
-`creado_por` / `creado_por_email` con un trigger, y RLS deja borrar un movimiento solo a quien lo
-cargó o a un admin (`es_admin()`). El nombre que se muestra es `profiles.nombre_usuario` (lo edita
+`creado_por` / `creado_por_email` con un trigger, y RLS deja borrar o modificar un movimiento solo a
+quien lo cargó o a un admin (`es_admin()`). En la UI, "Última Actividad de Stock" muestra **Editar**
+solo al admin (puede corregir el movimiento de cualquier usuario; el autor y la fecha no cambian). El nombre que se muestra es `profiles.nombre_usuario` (lo edita
 el admin en Administración); los demás usuarios lo leen por la función `nombres_usuarios()`.
 En `profiles`, solo un admin puede crear/modificar/borrar (políticas restrictivas); `manage-users`
 escribe con la service role key y `handle_new_user` corre como postgres, así que no les afecta.
@@ -159,6 +160,12 @@ usar la de tu propio proyecto.
 
 - El modal **"Registro Manual"** de envíos quedó **desconectado del display** cuando se pasó al
   conteo en vivo desde Drive. Si se retoma la carga manual, hay que reconectarlo.
+- **Formato de stock:** el formulario (registrar y editar) exige tipo, los depósitos que pide el tipo
+  (Ingreso → destino, Retiro → origen, Interdepósito → los dos y distintos) y SKU `FIT` + 4 números
+  (se pasa a mayúsculas solo). Constantes `SKU_REGEX`, `TIPOS_STOCK`, `DEPOSITOS_STOCK` en `app.js`.
+  La migración `20261116_stock_movimientos_validaciones.sql` repite esas reglas en la base y pasa a
+  mayúsculas los SKU viejos (`Fit0135`): **todavía no está aplicada** (correrla después de publicar).
+  Mientras tanto, el buscador encuentra los SKU viejos igual (busca sin importar mayúsculas).
 - `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
   usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
   Borrar/editar sí está restringido (dueño o admin).

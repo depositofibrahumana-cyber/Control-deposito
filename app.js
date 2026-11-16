@@ -397,8 +397,12 @@ function updateDashboardUI(data) {
 ===================================== */
 async function searchStock() {
   const skuInput = document.getElementById('stock-search-input');
-  const sku = skuInput.value.trim();
+  const sku = normalizarSku(skuInput.value);
   if (!sku) return;
+  skuInput.value = sku;
+  if (!SKU_REGEX.test(sku)) {
+    return showToast('Formato de SKU incorrecto: FIT + 4 números (ej: FIT0135)', 'error');
+  }
 
   const emptyState = document.getElementById('stock-empty-state');
   const resultContainer = document.getElementById('stock-result-container');
@@ -470,14 +474,16 @@ function addArticleRow() {
           <span>Quitar</span>
         </button>` : ''}
     </div>
-    <div style="display: grid; grid-template-columns: 2fr 1fr; gap: var(--space-4); align-items: end; margin-bottom: var(--space-4);">
+    <div class="stock-articulo">
       <div class="form-group">
-        <label>SKU del Producto</label>
-        <input type="text" class="sm-sku" required placeholder="Ej: F-100-NE">
+        <label for="${articleId}-sku">SKU del Producto</label>
+        <input type="text" id="${articleId}-sku" class="sm-sku" required maxlength="7" autocomplete="off"
+               spellcheck="false" placeholder="Ej: FIT0135" aria-describedby="${articleId}-sku-ayuda">
+        <small class="campo-ayuda" id="${articleId}-sku-ayuda">FIT + 4 números</small>
       </div>
       <div class="form-group">
-        <label>Cantidad Total</label>
-        <input type="number" class="sm-cantidad" required min="1" placeholder="0">
+        <label for="${articleId}-cant">Cantidad Total</label>
+        <input type="number" id="${articleId}-cant" class="sm-cantidad" required min="1" step="1" placeholder="0">
       </div>
     </div>
 
@@ -500,94 +506,246 @@ function removeArticleRow(btn) {
 }
 
 // Lógica de Variaciones (Actualizada para soportar múltiples artículos)
-function addVariationRow(btn) {
+function addVariationRow(btn, nombre = '', valor = '') {
   const container = btn.parentElement.nextElementSibling;
   const row = document.createElement('div');
   row.className = 'variation-row';
   row.style = 'display: grid; grid-template-columns: 1fr 1fr auto; gap: var(--space-2); align-items: center;';
   row.innerHTML = `
-    <input type="text" placeholder="Nombre" class="var-name" required>
-    <input type="text" placeholder="Valor" class="var-value" required>
+    <input type="text" placeholder="Nombre" class="var-name" aria-label="Nombre de la variación" required>
+    <input type="text" placeholder="Valor" class="var-value" aria-label="Valor de la variación" required>
     <button type="button" class="btn-small danger" onclick="this.parentElement.remove()" aria-label="Quitar variación">✕</button>
   `;
+  // Con .value (no dentro del HTML) para que un texto con comillas no rompa nada
+  row.querySelector('.var-name').value = nombre;
+  row.querySelector('.var-value').value = valor;
   container.appendChild(row);
 }
 
-function toggleStockFormFields() {
-  const tipo = document.getElementById('sm-tipo').value;
-  const groupOrigen = document.getElementById('group-origen');
-  const groupDestino = document.getElementById('group-destino');
-  
-  if (tipo === 'Ingreso') {
-    groupOrigen.classList.add('hidden');
-    groupDestino.classList.remove('hidden');
-  } else if (tipo === 'Retiro') {
-    groupOrigen.classList.remove('hidden');
-    groupDestino.classList.add('hidden');
-  } else {
-    groupOrigen.classList.remove('hidden');
-    groupDestino.classList.remove('hidden');
-  }
+/* ── Validación de movimientos de stock (registrar y editar) ── */
+
+// SKU válido: "FIT" + 4 números (ej: FIT0135)
+const SKU_REGEX = /^FIT\d{4}$/;
+const TIPOS_STOCK = ['Ingreso', 'Interdeposito', 'Retiro'];
+const DEPOSITOS_STOCK = ['Gaona 3735', 'Concordia 926'];
+
+// Mayúsculas y sin espacios: "fit 0135" → "FIT0135"
+function normalizarSku(valor) {
+  return (valor || '').toUpperCase().replace(/\s+/g, '');
 }
+
+// Qué depósito pide cada tipo: Ingreso → solo destino, Retiro → solo origen,
+// Interdepósito → los dos. Sin tipo elegido no se pide ninguno.
+function depositosPorTipo(tipo) {
+  return {
+    origen:  tipo === 'Interdeposito' || tipo === 'Retiro',
+    destino: tipo === 'Interdeposito' || tipo === 'Ingreso'
+  };
+}
+
+// Muestra solo los depósitos que pide el tipo y los marca como obligatorios
+function aplicarDepositosPorTipo(tipoSel, origenSel, destinoSel) {
+  const pide = depositosPorTipo(tipoSel.value);
+  [[origenSel, pide.origen], [destinoSel, pide.destino]].forEach(([sel, visible]) => {
+    sel.closest('.form-group').classList.toggle('hidden', !visible);
+    sel.required = visible;
+    if (!visible) limpiarErrorCampo(sel);
+  });
+}
+
+function toggleStockFormFields() {
+  aplicarDepositosPorTipo(
+    document.getElementById('sm-tipo'),
+    document.getElementById('sm-origen'),
+    document.getElementById('sm-destino')
+  );
+}
+
+function toggleStockEditFields() {
+  aplicarDepositosPorTipo(
+    document.getElementById('se-tipo'),
+    document.getElementById('se-origen'),
+    document.getElementById('se-destino')
+  );
+}
+
+// Errores de tipo y depósitos. Devuelve [[campo, mensaje], ...]
+function validarCabeceraStock(tipoSel, origenSel, destinoSel) {
+  if (!TIPOS_STOCK.includes(tipoSel.value)) return [[tipoSel, 'Elegí el tipo de movimiento']];
+
+  const errores = [];
+  const pide = depositosPorTipo(tipoSel.value);
+  if (pide.origen && !DEPOSITOS_STOCK.includes(origenSel.value)) {
+    errores.push([origenSel, 'Elegí el depósito de origen']);
+  }
+  if (pide.destino && !DEPOSITOS_STOCK.includes(destinoSel.value)) {
+    errores.push([destinoSel, 'Elegí el depósito de destino']);
+  }
+  if (pide.origen && pide.destino && origenSel.value && origenSel.value === destinoSel.value) {
+    errores.push([destinoSel, 'El destino tiene que ser distinto del origen']);
+  }
+  return errores;
+}
+
+// Errores de SKU, cantidad y variaciones de un artículo
+function validarArticuloStock(skuInput, cantidadInput, varRows) {
+  const errores = [];
+
+  skuInput.value = normalizarSku(skuInput.value);
+  if (!skuInput.value) {
+    errores.push([skuInput, 'Ingresá el SKU']);
+  } else if (!SKU_REGEX.test(skuInput.value)) {
+    errores.push([skuInput, 'Formato incorrecto: FIT + 4 números (ej: FIT0135)']);
+  }
+
+  const cantidad = Number(cantidadInput.value);
+  if (!cantidadInput.value || !Number.isInteger(cantidad) || cantidad < 1) {
+    errores.push([cantidadInput, 'Ingresá una cantidad entera mayor a 0']);
+  }
+
+  // Variación a medio cargar (nombre sin valor o al revés)
+  varRows.forEach(vr => {
+    const nombre = vr.querySelector('.var-name');
+    const valor = vr.querySelector('.var-value');
+    if (nombre.value.trim() && !valor.value.trim()) errores.push([valor, 'Completá el valor de la variación']);
+    if (!nombre.value.trim() && valor.value.trim()) errores.push([nombre, 'Completá el nombre de la variación']);
+  });
+
+  return errores;
+}
+
+function leerVariaciones(varRows) {
+  return Array.from(varRows).map(vr => ({
+    nombre: vr.querySelector('.var-name').value.trim(),
+    valor: vr.querySelector('.var-value').value.trim()
+  })).filter(v => v.nombre && v.valor);
+}
+
+// Cada tipo guarda solo los depósitos que usa; el otro queda vacío
+function depositosAGuardar(tipo, origen, destino) {
+  const pide = depositosPorTipo(tipo);
+  return {
+    deposito_origen:  pide.origen  ? origen  : '',
+    deposito_destino: pide.destino ? destino : ''
+  };
+}
+
+function limpiarErrorCampo(campo) {
+  campo.removeAttribute('aria-invalid');
+  const msg = campo.dataset.errorId && document.getElementById(campo.dataset.errorId);
+  if (msg) msg.remove();
+  delete campo.dataset.errorId;
+}
+
+function limpiarErroresForm(form) {
+  form.querySelectorAll('[aria-invalid="true"]').forEach(limpiarErrorCampo);
+}
+
+// Marca los campos con error, escribe el mensaje debajo y enfoca el primero
+let erroresCounter = 0;
+function mostrarErroresForm(form, errores) {
+  limpiarErroresForm(form);
+  errores.forEach(([campo, mensaje]) => {
+    if (campo.getAttribute('aria-invalid') === 'true') return; // un mensaje por campo
+    campo.setAttribute('aria-invalid', 'true');
+    // Las variaciones van en una fila angosta: ahí solo marcamos el borde
+    if (!campo.closest('.form-group')) return;
+    const msg = document.createElement('small');
+    msg.className = 'campo-error';
+    msg.id = `campo-error-${++erroresCounter}`;
+    msg.textContent = mensaje;
+    campo.insertAdjacentElement('afterend', msg);
+    campo.dataset.errorId = msg.id;
+  });
+  errores[0][0].focus();
+  showToast(errores.length === 1 ? errores[0][1] : 'Revisá los campos marcados en rojo', 'error');
+}
+
+// El error de un campo se borra apenas el usuario lo corrige
+function prepararValidacionStock(form) {
+  const limpiar = e => {
+    if (e.target.getAttribute?.('aria-invalid') === 'true') limpiarErrorCampo(e.target);
+  };
+  form.addEventListener('input', limpiar);
+  form.addEventListener('change', limpiar);
+  // El SKU se escribe siempre en mayúsculas
+  form.addEventListener('input', e => {
+    if (!e.target.classList.contains('sm-sku')) return;
+    const normalizado = normalizarSku(e.target.value);
+    if (normalizado === e.target.value) return;
+    const pos = Math.min(e.target.selectionStart, normalizado.length);
+    e.target.value = normalizado;
+    e.target.setSelectionRange(pos, pos);
+  });
+}
+
+prepararValidacionStock(document.getElementById('stock-move-form'));
+prepararValidacionStock(document.getElementById('stock-edit-form'));
 
 document.getElementById('stock-move-form').onsubmit = async (e) => {
   e.preventDefault();
-  
-  const tipo = document.getElementById('sm-tipo').value;
-  const origen = document.getElementById('sm-origen').value;
-  const destino = document.getElementById('sm-destino').value;
-  
-  const articleRows = document.querySelectorAll('.article-row');
+  const form = e.target;
+
+  const tipoSel = document.getElementById('sm-tipo');
+  const origenSel = document.getElementById('sm-origen');
+  const destinoSel = document.getElementById('sm-destino');
+
+  const errores = validarCabeceraStock(tipoSel, origenSel, destinoSel);
   const movimientos = [];
+  const depositos = depositosAGuardar(tipoSel.value, origenSel.value, destinoSel.value);
+  const articleRows = [...document.querySelectorAll('#articles-container .article-row')];
 
-  articleRows.forEach(row => {
-    const sku = row.querySelector('.sm-sku').value.trim();
-    const cantidad = row.querySelector('.sm-cantidad').value;
-    
+  articleRows.forEach((row, i) => {
+    const skuInput = row.querySelector('.sm-sku');
+    const cantidadInput = row.querySelector('.sm-cantidad');
     const varRows = row.querySelectorAll('.variation-row');
-    const variaciones = Array.from(varRows).map(vr => ({
-      nombre: vr.querySelector('.var-name').value.trim(),
-      valor: vr.querySelector('.var-value').value.trim()
-    })).filter(v => v.nombre && v.valor);
 
-    if (sku && cantidad) {
-      movimientos.push({
-        sku,
-        tipo,
-        cantidad,
-        deposito_origen: origen,
-        deposito_destino: destino,
-        variaciones
-      });
-    }
+    // Un artículo extra que quedó totalmente vacío se ignora (no hace falta quitarlo)
+    const vacio = !skuInput.value.trim() && !cantidadInput.value &&
+      [...varRows].every(vr => !vr.querySelector('.var-name').value.trim() && !vr.querySelector('.var-value').value.trim());
+    if (vacio && i > 0) return;
+
+    errores.push(...validarArticuloStock(skuInput, cantidadInput, varRows));
+    movimientos.push({
+      sku: skuInput.value,
+      tipo: tipoSel.value,
+      cantidad: cantidadInput.value,
+      ...depositos,
+      variaciones: leerVariaciones(varRows)
+    });
   });
 
-  if (movimientos.length === 0) return showToast('Agregue al menos un artículo', 'error');
-  
+  if (errores.length) return mostrarErroresForm(form, errores);
+  limpiarErroresForm(form);
+
+  const btn = form.querySelector('button[type="submit"]');
+  btn.disabled = true;
   try {
     showToast(`Registrando ${movimientos.length} movimiento(s)...`, 'info');
-    
+
     // Procesar todos los movimientos
     for (const mov of movimientos) {
       await insertStockMovimiento(mov);
     }
 
     showToast(`✅ ${movimientos.length} movimiento(s) registrado(s) correctamente`);
-    
-    // Limpiar formulario
+
+    // Limpiar artículos (tipo y depósitos quedan para seguir cargando el lote)
     document.getElementById('articles-container').innerHTML = '';
     addArticleRow(); // Reiniciar con una fila vacía
     toggleStockFormFields();
-    
+
     // Actualizar actividad reciente
     renderRecentMovements();
-    
+
     // Si el modal de búsqueda está abierto, refrescar resultados
     if (document.getElementById('stockSearchModal').classList.contains('active')) {
       searchStock();
     }
   } catch (err) {
     showToast('Error: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
   }
 };
 
@@ -1149,6 +1307,93 @@ function puedeEliminarMovimiento(m) {
   return !!m.creado_por && m.creado_por === currentUser?.id;
 }
 
+// Movimientos que se ven en "Última Actividad", por id (para abrir la edición)
+let movimientosRecientes = new Map();
+
+// El administrador puede modificar el movimiento de cualquier usuario
+function puedeEditarMovimiento(m) {
+  return !!m.id && !!currentProfile?.is_admin;
+}
+
+function abrirEdicionMovimiento(id) {
+  const m = movimientosRecientes.get(id);
+  if (!m) return showToast('No se encontró el movimiento: refrescá la lista', 'error');
+
+  const form = document.getElementById('stock-edit-form');
+  limpiarErroresForm(form);
+
+  // Un dato viejo que no es una opción válida queda sin elegir y la validación lo pide
+  document.getElementById('se-id').value = m.id;
+  document.getElementById('se-tipo').value = TIPOS_STOCK.includes(m.tipo) ? m.tipo : '';
+  document.getElementById('se-origen').value = DEPOSITOS_STOCK.includes(m.deposito_origen) ? m.deposito_origen : '';
+  document.getElementById('se-destino').value = DEPOSITOS_STOCK.includes(m.deposito_destino) ? m.deposito_destino : '';
+  document.getElementById('se-sku').value = normalizarSku(m.sku);
+  document.getElementById('se-cantidad').value = m.cantidad ?? '';
+
+  const btnVariacion = form.querySelector('.stock-variaciones-head button');
+  form.querySelector('.variations-container').innerHTML = '';
+  (Array.isArray(m.variaciones) ? m.variaciones : []).forEach(v => {
+    addVariationRow(btnVariacion, v.nombre ?? '', v.valor ?? '');
+  });
+
+  toggleStockEditFields();
+
+  const autor = autorDeMovimiento(m);
+  const fecha = new Date(m.fecha).toLocaleString('es-ES', {
+    day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+  });
+  document.getElementById('stockEditSub').textContent =
+    `Cargado por ${autor ? autor.corto : 'un usuario desconocido'} el ${fecha}. El autor y la fecha no cambian.`;
+
+  openModal('stockEditModal');
+  document.getElementById('se-tipo').focus();
+}
+
+document.getElementById('stock-edit-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const form = e.target;
+
+  const tipoSel = document.getElementById('se-tipo');
+  const origenSel = document.getElementById('se-origen');
+  const destinoSel = document.getElementById('se-destino');
+  const skuInput = document.getElementById('se-sku');
+  const cantidadInput = document.getElementById('se-cantidad');
+  const varRows = form.querySelectorAll('.variation-row');
+
+  const errores = [
+    ...validarCabeceraStock(tipoSel, origenSel, destinoSel),
+    ...validarArticuloStock(skuInput, cantidadInput, varRows)
+  ];
+  if (errores.length) return mostrarErroresForm(form, errores);
+  limpiarErroresForm(form);
+
+  const btn = form.querySelector('button[type="submit"]');
+  btn.disabled = true;
+  try {
+    const ok = await updateStockMovimiento(document.getElementById('se-id').value, {
+      sku: skuInput.value,
+      tipo: tipoSel.value,
+      cantidad: cantidadInput.value,
+      ...depositosAGuardar(tipoSel.value, origenSel.value, destinoSel.value),
+      variaciones: leerVariaciones(varRows)
+    });
+    if (!ok) {
+      showToast('No se pudo guardar: solo un administrador puede modificar movimientos de otros usuarios', 'error');
+      return;
+    }
+    showToast('Movimiento actualizado');
+    closeModal('stockEditModal');
+    renderRecentMovements();
+    if (document.getElementById('stockSearchModal').classList.contains('active')) {
+      searchStock();
+    }
+  } catch (err) {
+    showToast('Error al guardar: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
 async function eliminarMovimientoStock(id, btn) {
   if (!confirm('¿Eliminar este movimiento de stock? El stock del SKU se recalcula sin él. No se puede deshacer.')) return;
 
@@ -1186,6 +1431,7 @@ async function renderRecentMovements() {
       })
     ]);
     if (nombres) nombresUsuarios = nombres;
+    movimientosRecientes = new Map(movs.map(m => [m.id, m]));
 
     if (movs.length === 0) {
       table.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 20px; color: var(--neutral);">No hay actividad reciente registrada</td></tr>';
@@ -1215,7 +1461,17 @@ async function renderRecentMovements() {
         ? `<span class="mov-autor" title="${autor.completo}">${autor.corto}</span>`
         : '<span style="color: var(--neutral);">—</span>';
 
-      const accionHtml = puedeEliminarMovimiento(m) ? `
+      const botonEditar = puedeEditarMovimiento(m) ? `
+        <button type="button" class="btn-edit" onclick="abrirEdicionMovimiento('${m.id}')"
+                aria-label="Editar movimiento de ${m.sku}">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9" />
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+          </svg>
+          <span>Editar</span>
+        </button>` : '';
+
+      const botonEliminar = puedeEliminarMovimiento(m) ? `
         <button type="button" class="btn-remove" onclick="eliminarMovimientoStock('${m.id}', this)"
                 aria-label="Eliminar movimiento de ${m.sku}">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1226,6 +1482,10 @@ async function renderRecentMovements() {
           </svg>
           <span>Eliminar</span>
         </button>` : '';
+
+      // Sin botones la celda queda vacía (en mobile se oculta con :empty)
+      const accionHtml = (botonEditar || botonEliminar)
+        ? `<div class="mov-acciones-btns">${botonEditar}${botonEliminar}</div>` : '';
 
       return `
         <tr>

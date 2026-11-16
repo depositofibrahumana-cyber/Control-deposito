@@ -254,7 +254,10 @@ async function insertStockMovimiento(mov) {
 }
 
 async function getMovimientosBySku(sku) {
-  return await sbFetch(`stock_movimientos?sku=eq.${sku}&order=fecha.desc`, { method: 'GET' });
+  // ilike sin comodines = igual sin importar mayúsculas: así "FIT0135" también
+  // encuentra los movimientos viejos cargados como "Fit0135". La app ya validó
+  // que el SKU sea FIT + 4 números, así que no trae % ni _.
+  return await sbFetch(`stock_movimientos?sku=ilike.${encodeURIComponent(sku)}&order=fecha.desc`, { method: 'GET' });
 }
 
 async function getStockSummaryBySku(sku) {
@@ -287,6 +290,25 @@ async function deleteStockMovimiento(id) {
     method: 'DELETE'
   });
   return Array.isArray(borradas) && borradas.length > 0;
+}
+
+// Modifica UN movimiento de stock (lo usa el administrador desde "Última Actividad").
+// La regla (solo el que lo cargó o un admin) la hace cumplir la base con RLS: si no
+// lo permite, no da error, devuelve [] y la fila queda igual. El autor y la fecha
+// no se tocan.
+async function updateStockMovimiento(id, mov) {
+  const editadas = await sbFetch(`stock_movimientos?id=eq.${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({
+      sku: mov.sku,
+      tipo: mov.tipo,
+      cantidad: parseInt(mov.cantidad),
+      deposito_origen: mov.deposito_origen,
+      deposito_destino: mov.deposito_destino,
+      variaciones: mov.variaciones || []
+    })
+  });
+  return Array.isArray(editadas) && editadas.length > 0;
 }
 
 async function truncateStockMovimientos() {
