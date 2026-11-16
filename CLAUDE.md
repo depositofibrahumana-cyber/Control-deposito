@@ -163,9 +163,10 @@ usar la de tu propio proyecto.
 - **Formato de stock:** el formulario (registrar y editar) exige tipo, los depósitos que pide el tipo
   (Ingreso → destino, Retiro → origen, Interdepósito → los dos y distintos) y SKU `FIT` + 4 números
   (se pasa a mayúsculas solo). Constantes `SKU_REGEX`, `TIPOS_STOCK`, `DEPOSITOS_STOCK` en `app.js`.
-  La migración `20261116_stock_movimientos_validaciones.sql` repite esas reglas en la base y pasa a
-  mayúsculas los SKU viejos (`Fit0135`): **todavía no está aplicada** (correrla después de publicar).
-  Mientras tanto, el buscador encuentra los SKU viejos igual (busca sin importar mayúsculas).
+  La migración `20261116_stock_movimientos_validaciones.sql` (aplicada en Supabase el 16/11/2026)
+  repite esas reglas en la base como CHECK `NOT VALID` y pasó a mayúsculas los SKU viejos (`Fit0135`).
+  El buscador igual busca sin importar mayúsculas. Quedaron 3 interdepósitos del 16/11 sin origen ni
+  destino (anteriores a la validación): no suman al stock hasta que el admin los corrija con Editar.
 - `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
   usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
   Borrar/editar sí está restringido (dueño o admin).
