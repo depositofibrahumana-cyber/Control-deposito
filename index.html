@@ -267,6 +267,64 @@
           </table>
         </div>
       </section>
+
+      <!-- 3. Métricas de Interdepósito (las calcula cargarMetricasStock en app.js) -->
+      <section class="nivel-urgencia">
+        <div class="section-head">
+          <div>
+            <h3 style="margin: 0;">Métricas de Interdepósito</h3>
+            <p class="section-sub">Artículos que más se movieron entre depósitos en los últimos 30 días.</p>
+          </div>
+          <button class="btn-secondary" onclick="cargarMetricasStock()" title="Refrescar métricas"
+            aria-label="Refrescar métricas">🔄</button>
+        </div>
+
+        <div class="kpi-grid kpi-grid--auto">
+          <div class="kpi-card info">
+            <h4>Interdepósitos</h4>
+            <div class="kpi-value" id="met-movimientos">–</div>
+            <p class="kpi-desc">Movimientos en 30 días</p>
+          </div>
+          <div class="kpi-card success">
+            <h4>Unidades movidas</h4>
+            <div class="kpi-value" id="met-unidades">–</div>
+            <p class="kpi-desc">Entre los dos depósitos</p>
+          </div>
+          <div class="kpi-card warning">
+            <h4>Artículos rutinarios</h4>
+            <div class="kpi-value" id="met-rutinarios">–</div>
+            <p class="kpi-desc">Llevados 3 días o más</p>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <table class="data-table table-cards table-cards--compact metricas-tabla">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Ruta</th>
+                <th>Días</th>
+                <th>Unidades</th>
+                <th>Habitual/día</th>
+                <th>Último</th>
+                <th>Frecuencia</th>
+              </tr>
+            </thead>
+            <tbody id="metricas-stock-table">
+              <tr>
+                <td colspan="7" style="text-align: center; padding: 20px; color: var(--neutral);">Cargando métricas...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="metricas-nota" id="metricas-stock-resto"></p>
+        <p class="metricas-nota">
+          <strong>Días:</strong> en cuántos días distintos se llevó por esa ruta.
+          <strong>Rutinario:</strong> 3 días o más.
+          <strong>Habitual/día:</strong> lo que se suele llevar en un día (la mediana).
+          Al cargar un interdepósito de un artículo rutinario con menos cantidad que la habitual, el formulario avisa.
+        </p>
+      </section>
     </div>
 
     <!-- Modal: Control de Stock por SKU (Buscador Flotante) -->

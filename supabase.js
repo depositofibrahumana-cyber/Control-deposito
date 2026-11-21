@@ -281,6 +281,18 @@ async function getRecentStockMovements(limit = 20) {
   return await sbFetch(`stock_movimientos?order=fecha.desc&limit=${limit}`, { method: 'GET' });
 }
 
+// Interdepósitos desde una fecha (Date), para las métricas de stock.
+// Trae solo las columnas que usan las métricas.
+async function getInterdepositosDesde(desde) {
+  const params = new URLSearchParams({
+    tipo: 'eq.Interdeposito',
+    fecha: `gte.${desde.toISOString()}`,
+    select: 'sku,cantidad,fecha,deposito_origen,deposito_destino',
+    order: 'fecha.desc'
+  });
+  return await sbFetch(`stock_movimientos?${params}`, { method: 'GET' });
+}
+
 // Elimina UN movimiento de stock. La regla (solo el que lo cargó o un admin)
 // la hace cumplir la base con RLS; acá solo detectamos si no se borró nada.
 async function deleteStockMovimiento(id) {

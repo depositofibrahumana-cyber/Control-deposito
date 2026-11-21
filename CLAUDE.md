@@ -167,6 +167,13 @@ usar la de tu propio proyecto.
   repite esas reglas en la base como CHECK `NOT VALID` y pasó a mayúsculas los SKU viejos (`Fit0135`).
   El buscador igual busca sin importar mayúsculas. Quedaron 3 interdepósitos del 16/11 sin origen ni
   destino (anteriores a la validación): no suman al stock hasta que el admin los corrija con Editar.
+- **Métricas de interdepósito** (vista Stock, sección 3): se calculan en el navegador
+  (`cargarMetricasStock()` en `app.js`) con los interdepósitos de los últimos 30 días, agrupados
+  por SKU + ruta (origen → destino). "Rutinario" = llevado en 3 días distintos o más; "habitual" =
+  mediana de lo llevado por día. Al cargar un interdepósito, si el SKU es rutinario en esa ruta y la
+  cantidad (sumando filas del mismo SKU) es menor a la habitual, aparece un aviso debajo del artículo
+  (no bloquea el registro). Umbrales en `METRICAS_DIAS` / `RUTINA_MIN_DIAS` (los textos de
+  `index.html` repiten esos números). Los interdepósitos sin origen o destino no cuentan.
 - `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
   usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
   Borrar/editar sí está restringido (dueño o admin).

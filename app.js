@@ -485,6 +485,8 @@ function addArticleRow() {
         <label for="${articleId}-cant">Cantidad Total</label>
         <input type="number" id="${articleId}-cant" class="sm-cantidad" required min="1" step="1" placeholder="0">
       </div>
+      <!-- Aviso de artículo rutinario (lo completa actualizarAvisosRutina; vacío no se ve) -->
+      <div class="aviso-rutina" role="status" aria-live="polite"></div>
     </div>
 
     <!-- Variaciones para este artículo -->
@@ -503,6 +505,7 @@ function addArticleRow() {
 
 function removeArticleRow(btn) {
   btn.closest('.article-row')?.remove();
+  actualizarAvisosRutina(); // la suma de un SKU repetido pudo cambiar
 }
 
 // Lógica de Variaciones (Actualizada para soportar múltiples artículos)
@@ -682,6 +685,11 @@ function prepararValidacionStock(form) {
 prepararValidacionStock(document.getElementById('stock-move-form'));
 prepararValidacionStock(document.getElementById('stock-edit-form'));
 
+// Al cambiar tipo, depósitos, SKU o cantidad se revisa el aviso de artículo rutinario.
+// Va después de prepararValidacionStock: así ve el SKU ya pasado a mayúsculas.
+['input', 'change'].forEach(evento =>
+  document.getElementById('stock-move-form').addEventListener(evento, actualizarAvisosRutina));
+
 document.getElementById('stock-move-form').onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target;
@@ -735,8 +743,9 @@ document.getElementById('stock-move-form').onsubmit = async (e) => {
     addArticleRow(); // Reiniciar con una fila vacía
     toggleStockFormFields();
 
-    // Actualizar actividad reciente
+    // Actualizar actividad reciente y métricas
     renderRecentMovements();
+    cargarMetricasStock();
 
     // Si el modal de búsqueda está abierto, refrescar resultados
     if (document.getElementById('stockSearchModal').classList.contains('active')) {
@@ -874,6 +883,7 @@ function switchView(viewId, btnElement, titleText) {
   if (viewId === 'view-admin') loadAdminUsers();
   if (viewId === 'view-stock') {
     renderRecentMovements();
+    cargarMetricasStock();
     // Limpiar buscador de stock al entrar
     document.getElementById('stock-search-input').value = '';
     document.getElementById('stock-result-container').classList.add('hidden');
@@ -935,6 +945,7 @@ async function resetStock() {
       const stockView = document.getElementById('view-stock');
       if (stockView && stockView.classList.contains('active')) {
         renderRecentMovements();
+        cargarMetricasStock();
       }
     } catch (err) {
       showToast('Error al reiniciar stock: ' + err.message, 'error');
@@ -1384,6 +1395,7 @@ document.getElementById('stock-edit-form').onsubmit = async (e) => {
     showToast('Movimiento actualizado');
     closeModal('stockEditModal');
     renderRecentMovements();
+    cargarMetricasStock();
     if (document.getElementById('stockSearchModal').classList.contains('active')) {
       searchStock();
     }
@@ -1406,6 +1418,7 @@ async function eliminarMovimientoStock(id, btn) {
     }
     showToast('Movimiento eliminado');
     renderRecentMovements();
+    cargarMetricasStock();
     if (document.getElementById('stockSearchModal').classList.contains('active')) {
       searchStock();
     }
@@ -1510,6 +1523,207 @@ async function renderRecentMovements() {
   } catch (err) {
     table.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--danger);">Error al cargar actividad: ${err.message}</td></tr>`;
   }
+}
+
+/* ==================================
+  MÉTRICAS DE INTERDEPÓSITO
+  Qué artículos se mueven seguido entre depósitos y cuánto se lleva
+  habitualmente. Alimenta la sección de métricas y el aviso del formulario.
+===================================== */
+
+// Si cambiás estos números, actualizá también los textos de la sección en index.html.
+// Período que miran las métricas y el aviso (en días, contando hoy)
+const METRICAS_DIAS = 30;
+// Rutinario: se llevó por la misma ruta en al menos esta cantidad de días distintos del período
+const RUTINA_MIN_DIAS = 3;
+// Filas mínimas del ranking (los rutinarios se muestran siempre, aunque sean más)
+const METRICAS_TOP = 10;
+
+// Estadísticas por SKU + ruta. La llena cargarMetricasStock().
+let metricasInterdeposito = new Map();
+
+function claveRuta(sku, origen, destino) {
+  return `${sku}|${origen}|${destino}`;
+}
+
+// "AAAA-MM-DD" en hora local, para agrupar los movimientos por día
+function diaLocal(fecha) {
+  const d = new Date(fecha);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function mediana(numeros) {
+  const orden = [...numeros].sort((a, b) => a - b);
+  const medio = Math.floor(orden.length / 2);
+  return orden.length % 2 ? orden[medio] : (orden[medio - 1] + orden[medio]) / 2;
+}
+
+function escaparHtml(texto) {
+  return String(texto ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+// Agrupa los interdepósitos por SKU + ruta (origen → destino).
+// "habitual" = mediana de lo que se llevó por día: si un mismo día se cargó el SKU
+// en varias filas o viajes, se suman, y un día raro (muy alto o muy bajo) no la mueve.
+function calcularMetricasInterdeposito(movs) {
+  const grupos = new Map();
+  movs.forEach(m => {
+    // Interdepósitos viejos sin origen o destino: no tienen ruta, no cuentan
+    if (!m.deposito_origen || !m.deposito_destino) return;
+    const sku = normalizarSku(m.sku);
+    const clave = claveRuta(sku, m.deposito_origen, m.deposito_destino);
+    if (!grupos.has(clave)) {
+      grupos.set(clave, {
+        sku, origen: m.deposito_origen, destino: m.deposito_destino,
+        movimientos: 0, unidades: 0, porDia: new Map(), ultimo: m.fecha
+      });
+    }
+    const g = grupos.get(clave);
+    const cantidad = Number(m.cantidad) || 0;
+    const dia = diaLocal(m.fecha);
+    g.movimientos++;
+    g.unidades += cantidad;
+    g.porDia.set(dia, (g.porDia.get(dia) || 0) + cantidad);
+    if (new Date(m.fecha) > new Date(g.ultimo)) g.ultimo = m.fecha;
+  });
+
+  const metricas = new Map();
+  grupos.forEach((g, clave) => {
+    metricas.set(clave, {
+      sku: g.sku, origen: g.origen, destino: g.destino,
+      movimientos: g.movimientos,
+      unidades: g.unidades,
+      dias: g.porDia.size,
+      habitual: Math.round(mediana([...g.porDia.values()])),
+      ultimo: g.ultimo,
+      rutinario: g.porDia.size >= RUTINA_MIN_DIAS
+    });
+  });
+  return metricas;
+}
+
+async function cargarMetricasStock() {
+  const tabla = document.getElementById('metricas-stock-table');
+  if (!tabla) return;
+
+  try {
+    const desde = new Date();
+    desde.setHours(0, 0, 0, 0);
+    desde.setDate(desde.getDate() - (METRICAS_DIAS - 1));
+    const movs = await getInterdepositosDesde(desde);
+    metricasInterdeposito = calcularMetricasInterdeposito(movs);
+    renderMetricasStock();
+  } catch (err) {
+    metricasInterdeposito = new Map();
+    tabla.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--danger);">Error al cargar métricas: ${escaparHtml(err.message)}</td></tr>`;
+  }
+  actualizarAvisosRutina();
+}
+
+function renderMetricasStock() {
+  const tabla = document.getElementById('metricas-stock-table');
+  const numero = n => n.toLocaleString('es-AR');
+
+  // Más días con movimiento primero; a igual frecuencia, más unidades
+  const lista = [...metricasInterdeposito.values()].sort((a, b) =>
+    b.dias - a.dias || b.unidades - a.unidades || a.sku.localeCompare(b.sku));
+  const rutinarios = lista.filter(m => m.rutinario);
+
+  document.getElementById('met-movimientos').textContent = numero(lista.reduce((s, m) => s + m.movimientos, 0));
+  document.getElementById('met-unidades').textContent = numero(lista.reduce((s, m) => s + m.unidades, 0));
+  document.getElementById('met-rutinarios').textContent = numero(new Set(rutinarios.map(m => m.sku)).size);
+
+  const visibles = lista.slice(0, Math.max(METRICAS_TOP, rutinarios.length));
+  const resto = lista.length - visibles.length;
+  document.getElementById('metricas-stock-resto').textContent =
+    resto > 0 ? `Se muestran los ${visibles.length} artículos que más se movieron; hay ${resto} más con movimientos ocasionales.` : '';
+
+  if (!lista.length) {
+    tabla.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 20px; color: var(--neutral);">No hubo interdepósitos en los últimos ${METRICAS_DIAS} días</td></tr>`;
+    return;
+  }
+
+  tabla.innerHTML = visibles.map(m => {
+    const sku = escaparHtml(m.sku);
+    const ultimo = new Date(m.ultimo).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' });
+    const frecuencia = m.rutinario
+      ? `<span class="badge rutinario" title="Se llevó ${m.dias} días distintos en los últimos ${METRICAS_DIAS}: conviene llevar al menos ${m.habitual} por vez">Rutinario</span>`
+      : '<span class="badge ocasional">Ocasional</span>';
+    return `
+      <tr>
+        <td data-label="SKU" class="cell-title">
+          <button type="button" class="sku-link" onclick="abrirBuscadorSku('${sku}')"
+                  aria-label="Ver stock de ${sku}">${sku}</button>
+        </td>
+        <td data-label="Ruta" class="cell-ruta" style="font-size: 12px; color: var(--text-secondary);"
+            title="${escaparHtml(m.origen)} → ${escaparHtml(m.destino)}">${escaparHtml(depositoCorto(m.origen))} → ${escaparHtml(depositoCorto(m.destino))}</td>
+        <td data-label="Días">${m.dias}</td>
+        <td data-label="Unidades" style="font-weight: 600;">${numero(m.unidades)}</td>
+        <td data-label="Habitual/día">${numero(m.habitual)}</td>
+        <td data-label="Último">${ultimo}</td>
+        <td data-label="Frecuencia">${frecuencia}</td>
+      </tr>`;
+  }).join('');
+}
+
+// "Gaona 3735" → "Gaona": en la tabla de métricas alcanza con el nombre (la dirección va en el title)
+function depositoCorto(deposito) {
+  return String(deposito || '').split(' ')[0];
+}
+
+function abrirBuscadorSku(sku) {
+  document.getElementById('stock-search-input').value = sku;
+  openModal('stockSearchModal');
+  searchStock();
+}
+
+// Aviso en el formulario: si el artículo se lleva seguido por esa ruta y la cantidad
+// cargada es menor a la habitual, lo dice debajo del artículo. Es solo un consejo:
+// no frena el registro. Si el mismo SKU está en varias filas, se compara la suma.
+function actualizarAvisosRutina() {
+  const tipo = document.getElementById('sm-tipo').value;
+  const origen = document.getElementById('sm-origen').value;
+  const destino = document.getElementById('sm-destino').value;
+  const filas = [...document.querySelectorAll('#articles-container .article-row')];
+
+  const leerFila = fila => ({
+    sku: normalizarSku(fila.querySelector('.sm-sku').value),
+    cantidad: Number(fila.querySelector('.sm-cantidad').value)
+  });
+
+  const totalPorSku = new Map();
+  filas.forEach(fila => {
+    const { sku, cantidad } = leerFila(fila);
+    if (SKU_REGEX.test(sku) && cantidad > 0) totalPorSku.set(sku, (totalPorSku.get(sku) || 0) + cantidad);
+  });
+
+  filas.forEach(fila => {
+    const aviso = fila.querySelector('.aviso-rutina');
+    if (!aviso) return;
+    const { sku, cantidad } = leerFila(fila);
+    const m = tipo === 'Interdeposito' && origen && destino && cantidad > 0
+      ? metricasInterdeposito.get(claveRuta(sku, origen, destino))
+      : null;
+    const mostrar = m && m.rutinario && totalPorSku.get(sku) < m.habitual;
+
+    // El texto no incluye lo que se está tipeando: así no se reescribe (ni se vuelve
+    // a anunciar en lectores de pantalla) con cada tecla, solo al aparecer o cambiar de SKU.
+    const clave = mostrar ? claveRuta(sku, origen, destino) : '';
+    if (aviso.dataset.clave === clave) return;
+    aviso.dataset.clave = clave;
+    aviso.innerHTML = mostrar ? `
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+        <polyline points="3.27 6.96 12 12.01 20.73 6.96" />
+        <line x1="12" y1="22.08" x2="12" y2="12" />
+      </svg>
+      <div>
+        <strong>Este artículo lo movemos con regularidad</strong>
+        <span>En los últimos ${METRICAS_DIAS} días se llevó ${m.dias} días de ${escaparHtml(origen)} a ${escaparHtml(destino)},
+          unas ${m.habitual.toLocaleString('es-AR')} unidades por día. Deberíamos llevar más cantidad.</span>
+      </div>` : '';
+  });
 }
 
 // Reloj

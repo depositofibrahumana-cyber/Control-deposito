@@ -1681,3 +1681,112 @@ select[aria-invalid="true"]:focus {
   from { opacity: 0; transform: translateY(5px); }
   to { opacity: 1; transform: translateY(0); }
 }
+
+/* ─────────────────────────────────────────────
+   MÉTRICAS DE INTERDEPÓSITO (vista Stock)
+   ───────────────────────────────────────────── */
+.section-sub {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+/* Rutinario: ámbar oscuro sobre fondo ámbar suave (contraste 4.5:1) */
+.badge.rutinario {
+  background: rgba(245, 158, 11, 0.14);
+  color: #B45309;
+  cursor: help;
+}
+
+.badge.ocasional {
+  background: rgba(156, 156, 156, 0.14);
+  color: var(--text-secondary);
+}
+
+/* SKU del ranking: abre el buscador de stock */
+.sku-link {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: 700;
+  color: var(--primary-hover);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: color 0.15s ease;
+}
+
+.sku-link:hover { color: var(--primary); text-decoration: underline; }
+.sku-link:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.metricas-nota {
+  margin: var(--space-3) 0 0;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.metricas-nota:empty { display: none; }
+
+.data-table td.cell-ruta { white-space: nowrap; }
+
+/* 7 columnas: con menos relleno entran sin scroll al lado del menú lateral */
+@media (min-width: 1025px) {
+  .metricas-tabla th,
+  .metricas-tabla td { padding: var(--space-3) 10px; }
+  .metricas-tabla th:first-child,
+  .metricas-tabla td:first-child { padding-left: var(--space-4); }
+}
+
+/* En tarjetas (≤ 1024px) la ruta ocupa todo el ancho, como el SKU y la frecuencia */
+@media (max-width: 1024px) {
+  .table-cards--compact td.cell-ruta { grid-column: 1 / -1; }
+}
+
+/* Aviso al cargar un interdepósito: el artículo se lleva seguido y la cantidad es
+   menor a la habitual. Ocupa todo el ancho del artículo, con la flecha apuntando
+   a la columna de Cantidad (la de la derecha en .stock-articulo, 2fr 1fr). */
+.aviso-rutina {
+  grid-column: 1 / -1;
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: calc(var(--space-2) * -1); /* achica el gap de la grilla: queda pegado al campo */
+  padding: var(--space-3);
+  background: #FFFBEB;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: var(--radius-md);
+  color: #92400E;
+  font-size: var(--text-caption);
+  line-height: 1.45;
+  animation: fadeIn 0.2s ease-out;
+}
+
+.aviso-rutina:empty { display: none; }
+
+.aviso-rutina::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  right: calc((100% - var(--space-4)) / 6 - 5px);
+  width: 10px;
+  height: 10px;
+  background: #FFFBEB;
+  border-left: 1px solid rgba(245, 158, 11, 0.45);
+  border-top: 1px solid rgba(245, 158, 11, 0.45);
+  transform: rotate(45deg);
+}
+
+.aviso-rutina svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: #B45309;
+}
+
+.aviso-rutina strong {
+  display: block;
+  font-size: var(--text-small);
+  margin-bottom: 2px;
+}
