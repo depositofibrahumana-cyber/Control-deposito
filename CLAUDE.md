@@ -170,10 +170,9 @@ usar la de tu propio proyecto.
   muestra los dos depósitos como opcionales y en el stock el origen resta y el destino suma
   (`calcularStockPorDeposito()`); el buscador muestra una tarjeta por cada depósito con movimientos.
   En la base, `20261116_stock_movimientos_validaciones.sql` (aplicada el 16/11) dejó CHECK `NOT VALID`
-  de formato; `20261126_stock_texto_libre.sql` los afloja (SKU no vacío, en mayúsculas y sin espacios;
-  tipo no vacío). **Esa migración hay que correrla antes de publicar la app**, si no un SKU o tipo
-  nuevo da error al registrar. Quedaron 3 interdepósitos del 16/11 sin origen ni destino (anteriores a
-  la validación): no suman al stock hasta que el admin los corrija con Editar.
+  de formato; `20261126_stock_texto_libre.sql` (aplicada el 26/11/2026) los afloja: SKU no vacío, en
+  mayúsculas y sin espacios; tipo no vacío. Quedaron 3 interdepósitos del 16/11 sin origen ni destino
+  (anteriores a la validación): no suman al stock hasta que el admin los corrija con Editar.
 - **Métricas de interdepósito** (vista Stock, sección 3): se calculan en el navegador
   (`cargarMetricasStock()` en `app.js`) con los interdepósitos de los últimos 30 días, agrupados
   por SKU + ruta (origen → destino). "Rutinario" = llevado en 3 días distintos o más; "habitual" =
