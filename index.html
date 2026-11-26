@@ -191,35 +191,31 @@
             Buscar SKU</button>
         </div>
 
-        <!-- novalidate: la validación (campos obligatorios y formato del SKU) la hace app.js
+        <!-- Sugerencias de tipo y depósito (las completa renderSugerenciasStock en app.js).
+             Se elige de la lista o se escribe uno nuevo. Las usan los dos formularios de stock. -->
+        <datalist id="lista-tipos-stock"></datalist>
+        <datalist id="lista-depositos-stock"></datalist>
+
+        <!-- novalidate: la validación (campos obligatorios) la hace app.js
              y muestra el error debajo de cada campo -->
         <form id="stock-move-form" class="form-modern" novalidate>
           <!-- Configuración Común (Se aplica a todos los artículos) -->
           <div class="stock-cabecera" style="padding-bottom: var(--space-4); border-bottom: 1px solid var(--border);">
             <div class="form-group">
               <label for="sm-tipo">Tipo de Movimiento</label>
-              <select id="sm-tipo" required onchange="toggleStockFormFields()">
-                <option value="" selected disabled>Elegí el tipo…</option>
-                <option value="Ingreso">Ingreso (Carga Inicial/Compra)</option>
-                <option value="Interdeposito">Interdepósito</option>
-                <option value="Retiro">Retiro / Venta</option>
-              </select>
+              <input type="text" id="sm-tipo" class="stock-tipo" list="lista-tipos-stock" required maxlength="40"
+                autocomplete="off" spellcheck="false" placeholder="Elegí o escribí el tipo…" aria-describedby="sm-tipo-ayuda">
+              <small class="campo-ayuda" id="sm-tipo-ayuda"></small>
             </div>
             <div class="form-group hidden" id="group-origen">
               <label for="sm-origen">Depósito Origen</label>
-              <select id="sm-origen">
-                <option value="">Elegí el depósito…</option>
-                <option value="Gaona 3735">Gaona 3735</option>
-                <option value="Concordia 926">Concordia 926</option>
-              </select>
+              <input type="text" id="sm-origen" class="stock-deposito stock-origen" list="lista-depositos-stock" maxlength="60"
+                autocomplete="off" spellcheck="false" placeholder="Elegí o escribí el depósito…">
             </div>
             <div class="form-group hidden" id="group-destino">
               <label for="sm-destino">Depósito Destino</label>
-              <select id="sm-destino">
-                <option value="">Elegí el depósito…</option>
-                <option value="Gaona 3735">Gaona 3735</option>
-                <option value="Concordia 926">Concordia 926</option>
-              </select>
+              <input type="text" id="sm-destino" class="stock-deposito stock-destino" list="lista-depositos-stock" maxlength="60"
+                autocomplete="off" spellcheck="false" placeholder="Elegí o escribí el depósito…">
             </div>
           </div>
 
@@ -288,7 +284,7 @@
           <div class="kpi-card success">
             <h4>Unidades movidas</h4>
             <div class="kpi-value" id="met-unidades">–</div>
-            <p class="kpi-desc">Entre los dos depósitos</p>
+            <p class="kpi-desc">Entre depósitos</p>
           </div>
           <div class="kpi-card warning">
             <h4>Artículos rutinarios</h4>
@@ -337,25 +333,15 @@
 
         <div class="search-row">
           <label for="stock-search-input" class="sr-only">Buscar por SKU</label>
-          <input type="text" id="stock-search-input" placeholder="Ej: FIT0135" maxlength="7" autocomplete="off" class="search-input"
+          <input type="text" id="stock-search-input" placeholder="Ej: FIT0135" maxlength="40" autocomplete="off" class="search-input"
             style="flex-grow: 1;" aria-label="SKU para buscar stock">
           <button class="btn-primary" onclick="searchStock()" style="width: auto;"
             aria-label="Ejecutar búsqueda de stock">Buscar</button>
         </div>
 
         <div id="stock-result-container" class="hidden">
-          <div class="kpi-grid kpi-grid--auto" style="margin-bottom: var(--space-6);">
-            <div class="kpi-card success">
-              <h4>Gaona 3735</h4>
-              <div class="kpi-value" id="stock-gaona">0</div>
-              <p class="kpi-desc">Stock disponible</p>
-            </div>
-            <div class="kpi-card info">
-              <h4>Concordia 926</h4>
-              <div class="kpi-value" id="stock-concordia">0</div>
-              <p class="kpi-desc">Stock disponible</p>
-            </div>
-          </div>
+          <!-- Una tarjeta por depósito (las arma searchStock: los dos de siempre y los nuevos que tengan movimientos) -->
+          <div class="kpi-grid kpi-grid--auto" id="stock-depositos-cards" style="margin-bottom: var(--space-6);"></div>
 
           <h3 style="font-size: 14px; margin-bottom: var(--space-3);">Historial de Movimientos</h3>
           <div class="table-container" style="max-height: 300px; overflow-y: auto;">
@@ -397,37 +383,28 @@
           <div class="stock-cabecera">
             <div class="form-group">
               <label for="se-tipo">Tipo de Movimiento</label>
-              <select id="se-tipo" required onchange="toggleStockEditFields()">
-                <option value="" disabled>Elegí el tipo…</option>
-                <option value="Ingreso">Ingreso (Carga Inicial/Compra)</option>
-                <option value="Interdeposito">Interdepósito</option>
-                <option value="Retiro">Retiro / Venta</option>
-              </select>
+              <input type="text" id="se-tipo" class="stock-tipo" list="lista-tipos-stock" required maxlength="40"
+                autocomplete="off" spellcheck="false" placeholder="Elegí o escribí el tipo…" aria-describedby="se-tipo-ayuda">
+              <small class="campo-ayuda" id="se-tipo-ayuda"></small>
             </div>
             <div class="form-group">
               <label for="se-origen">Depósito Origen</label>
-              <select id="se-origen">
-                <option value="">Elegí el depósito…</option>
-                <option value="Gaona 3735">Gaona 3735</option>
-                <option value="Concordia 926">Concordia 926</option>
-              </select>
+              <input type="text" id="se-origen" class="stock-deposito stock-origen" list="lista-depositos-stock" maxlength="60"
+                autocomplete="off" spellcheck="false" placeholder="Elegí o escribí el depósito…">
             </div>
             <div class="form-group">
               <label for="se-destino">Depósito Destino</label>
-              <select id="se-destino">
-                <option value="">Elegí el depósito…</option>
-                <option value="Gaona 3735">Gaona 3735</option>
-                <option value="Concordia 926">Concordia 926</option>
-              </select>
+              <input type="text" id="se-destino" class="stock-deposito stock-destino" list="lista-depositos-stock" maxlength="60"
+                autocomplete="off" spellcheck="false" placeholder="Elegí o escribí el depósito…">
             </div>
           </div>
 
           <div class="stock-articulo">
             <div class="form-group">
               <label for="se-sku">SKU del Producto</label>
-              <input type="text" id="se-sku" class="sm-sku" required maxlength="7" autocomplete="off"
+              <input type="text" id="se-sku" class="sm-sku" required maxlength="40" autocomplete="off"
                 spellcheck="false" placeholder="Ej: FIT0135" aria-describedby="se-sku-ayuda">
-              <small class="campo-ayuda" id="se-sku-ayuda">FIT + 4 números</small>
+              <small class="campo-ayuda" id="se-sku-ayuda">Cualquier código. Se guarda en mayúsculas y sin espacios</small>
             </div>
             <div class="form-group">
               <label for="se-cantidad">Cantidad Total</label>

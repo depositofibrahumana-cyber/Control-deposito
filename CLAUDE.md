@@ -160,13 +160,20 @@ usar la de tu propio proyecto.
 
 - El modal **"Registro Manual"** de envíos quedó **desconectado del display** cuando se pasó al
   conteo en vivo desde Drive. Si se retoma la carga manual, hay que reconectarlo.
-- **Formato de stock:** el formulario (registrar y editar) exige tipo, los depósitos que pide el tipo
-  (Ingreso → destino, Retiro → origen, Interdepósito → los dos y distintos) y SKU `FIT` + 4 números
-  (se pasa a mayúsculas solo). Constantes `SKU_REGEX`, `TIPOS_STOCK`, `DEPOSITOS_STOCK` en `app.js`.
-  La migración `20261116_stock_movimientos_validaciones.sql` (aplicada en Supabase el 16/11/2026)
-  repite esas reglas en la base como CHECK `NOT VALID` y pasó a mayúsculas los SKU viejos (`Fit0135`).
-  El buscador igual busca sin importar mayúsculas. Quedaron 3 interdepósitos del 16/11 sin origen ni
-  destino (anteriores a la validación): no suman al stock hasta que el admin los corrija con Editar.
+- **Formato de stock:** tipo, depósitos y SKU son **texto libre** (desde el 26/11/2026, porque entraron
+  códigos nuevos). Son `<input list>` con sugerencias (`<datalist>`): los conocidos (`TIPOS_STOCK`,
+  `DEPOSITOS_STOCK` en `app.js`) más los ya usados en movimientos (`cargarSugerenciasStock()`).
+  Lo escrito se canoniza (`canonizarTipo` / `canonizarDeposito`): "interdepósito" → `Interdeposito`,
+  "gaona 3735" → `Gaona 3735`. El SKU se guarda en mayúsculas y sin espacios (`normalizarSku`) y el
+  buscador lo busca exacto (`eq`). El formulario exige tipo y SKU; los depósitos solo para los tipos
+  conocidos (Ingreso → destino, Retiro → origen, Interdepósito → los dos y distintos). Un **tipo nuevo**
+  muestra los dos depósitos como opcionales y en el stock el origen resta y el destino suma
+  (`calcularStockPorDeposito()`); el buscador muestra una tarjeta por cada depósito con movimientos.
+  En la base, `20261116_stock_movimientos_validaciones.sql` (aplicada el 16/11) dejó CHECK `NOT VALID`
+  de formato; `20261126_stock_texto_libre.sql` los afloja (SKU no vacío, en mayúsculas y sin espacios;
+  tipo no vacío). **Esa migración hay que correrla antes de publicar la app**, si no un SKU o tipo
+  nuevo da error al registrar. Quedaron 3 interdepósitos del 16/11 sin origen ni destino (anteriores a
+  la validación): no suman al stock hasta que el admin los corrija con Editar.
 - **Métricas de interdepósito** (vista Stock, sección 3): se calculan en el navegador
   (`cargarMetricasStock()` en `app.js`) con los interdepósitos de los últimos 30 días, agrupados
   por SKU + ruta (origen → destino). "Rutinario" = llevado en 3 días distintos o más; "habitual" =

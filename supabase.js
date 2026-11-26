@@ -254,29 +254,16 @@ async function insertStockMovimiento(mov) {
 }
 
 async function getMovimientosBySku(sku) {
-  // ilike sin comodines = igual sin importar mayúsculas: así "FIT0135" también
-  // encuentra los movimientos viejos cargados como "Fit0135". La app ya validó
-  // que el SKU sea FIT + 4 números, así que no trae % ni _.
-  return await sbFetch(`stock_movimientos?sku=ilike.${encodeURIComponent(sku)}&order=fecha.desc`, { method: 'GET' });
+  // Igualdad exacta: los SKU se guardan siempre en mayúsculas y sin espacios (lo hace
+  // la app y lo exige la base). Con ilike, un código nuevo con _ o * se tomaría como comodín.
+  return await sbFetch(`stock_movimientos?sku=eq.${encodeURIComponent(sku)}&order=fecha.desc`, { method: 'GET' });
 }
 
-async function getStockSummaryBySku(sku) {
-  const movs = await getMovimientosBySku(sku);
-  const stock = { 'Gaona 3735': 0, 'Concordia 926': 0 };
-  
-  movs.forEach(m => {
-    if (m.tipo === 'Ingreso') {
-      if (m.deposito_destino) stock[m.deposito_destino] += m.cantidad;
-    } else if (m.tipo === 'Retiro') {
-      if (m.deposito_origen) stock[m.deposito_origen] -= m.cantidad;
-    } else if (m.tipo === 'Interdeposito') {
-      if (m.deposito_origen) stock[m.deposito_origen] -= m.cantidad;
-      if (m.deposito_destino) stock[m.deposito_destino] += m.cantidad;
-    }
-  });
-  
-  return stock;
+// Tipos y depósitos de los últimos movimientos, para sugerirlos en el formulario de stock
+async function getValoresUsadosStock(limit = 1000) {
+  return await sbFetch(`stock_movimientos?select=tipo,deposito_origen,deposito_destino&order=fecha.desc&limit=${limit}`, { method: 'GET' });
 }
+
 async function getRecentStockMovements(limit = 20) {
   return await sbFetch(`stock_movimientos?order=fecha.desc&limit=${limit}`, { method: 'GET' });
 }

@@ -400,38 +400,36 @@ async function searchStock() {
   const sku = normalizarSku(skuInput.value);
   if (!sku) return;
   skuInput.value = sku;
-  if (!SKU_REGEX.test(sku)) {
-    return showToast('Formato de SKU incorrecto: FIT + 4 números (ej: FIT0135)', 'error');
-  }
 
   const emptyState = document.getElementById('stock-empty-state');
   const resultContainer = document.getElementById('stock-result-container');
-  
+
   try {
-    const summary = await getStockSummaryBySku(sku);
     const moves = await getMovimientosBySku(sku);
-    
-    document.getElementById('stock-gaona').innerText = summary['Gaona 3735'];
-    document.getElementById('stock-concordia').innerText = summary['Concordia 926'];
-    
+
+    document.getElementById('stock-depositos-cards').innerHTML = calcularStockPorDeposito(moves)
+      .map(({ deposito, cantidad }, i) => `
+        <div class="kpi-card ${i % 2 ? 'info' : 'success'}">
+          <h4>${escaparHtml(deposito)}</h4>
+          <div class="kpi-value">${cantidad.toLocaleString('es-AR')}</div>
+          <p class="kpi-desc">Stock disponible</p>
+        </div>`).join('');
+
     let html = '';
     moves.forEach(m => {
       const date = new Date(m.fecha).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
-      const depos = m.tipo === 'Ingreso' ? `→ ${m.deposito_destino}` :
-                   m.tipo === 'Retiro' ? `${m.deposito_origen} →` :
-                   `${m.deposito_origen} → ${m.deposito_destino}`;
-      
+
       let variationsText = '-';
       if (m.variaciones && Array.isArray(m.variaciones) && m.variaciones.length > 0) {
-        variationsText = m.variaciones.map(v => `<span class="badge info" style="font-size: 10px; margin-right: 4px;">${v.nombre}: ${v.valor}</span>`).join('');
+        variationsText = m.variaciones.map(v => `<span class="badge info" style="font-size: 10px; margin-right: 4px;">${escaparHtml(v.nombre)}: ${escaparHtml(v.valor)}</span>`).join('');
       }
 
       // data-label: título de cada celda cuando la tabla se ve como tarjetas en mobile
       html += `<tr>
         <td data-label="Fecha">${date}</td>
-        <td data-label="Tipo"><span class="badge ${m.tipo === 'Ingreso' ? 'interdeposito' : m.tipo === 'Retiro' ? 'retiro' : 'interdeposito'}">${m.tipo}</span></td>
+        <td data-label="Tipo"><span class="${claseBadgeTipo(m.tipo)}">${escaparHtml(m.tipo)}</span></td>
         <td data-label="Cant." style="font-weight: 700;">${m.cantidad}</td>
-        <td data-label="Origen/Destino" style="font-size: 11px; color: var(--text-secondary);">${depos}</td>
+        <td data-label="Origen/Destino" style="font-size: 11px; color: var(--text-secondary);">${escaparHtml(textoDepositos(m))}</td>
         <td data-label="Detalle"><div>${variationsText}</div></td>
       </tr>`;
     });
@@ -443,6 +441,46 @@ async function searchStock() {
   } catch (err) {
     showToast('Error buscando stock: ' + err.message, 'error');
   }
+}
+
+// Stock de un SKU en cada depósito, a partir de sus movimientos.
+// Ingreso suma en el destino, Retiro resta en el origen e Interdepósito pasa de uno al otro
+// (de los movimientos viejos se usa solo el depósito que corresponde al tipo).
+// Un tipo nuevo: el depósito de origen resta y el de destino suma.
+// Devuelve [{ deposito, cantidad }]: los dos de siempre primero (aunque estén en 0) y
+// después los demás que tengan movimientos, por nombre.
+function calcularStockPorDeposito(movs) {
+  const stock = new Map(DEPOSITOS_STOCK.map(d => [claveTexto(d), { deposito: d, cantidad: 0 }]));
+  const sumar = (deposito, cantidad) => {
+    const nombre = canonizarDeposito(deposito);
+    if (!nombre) return;
+    const clave = claveTexto(nombre);
+    if (!stock.has(clave)) stock.set(clave, { deposito: nombre, cantidad: 0 });
+    stock.get(clave).cantidad += cantidad;
+  };
+
+  movs.forEach(m => {
+    const cantidad = Number(m.cantidad) || 0;
+    const tipo = claveTexto(m.tipo);
+    if (tipo !== 'ingreso') sumar(m.deposito_origen, -cantidad);
+    if (tipo !== 'retiro') sumar(m.deposito_destino, cantidad);
+  });
+
+  const fijos = DEPOSITOS_STOCK.length;
+  const lista = [...stock.values()];
+  return [...lista.slice(0, fijos), ...lista.slice(fijos).sort((a, b) => a.deposito.localeCompare(b.deposito))];
+}
+
+// "Ingreso → destino", "origen → Retiro", el resto "origen → destino"
+function textoDepositos(m) {
+  const tipo = claveTexto(m.tipo);
+  if (tipo === 'ingreso') return `→ ${m.deposito_destino || ''}`;
+  if (tipo === 'retiro') return `${m.deposito_origen || ''} →`;
+  return `${m.deposito_origen || '–'} → ${m.deposito_destino || '–'}`;
+}
+
+function claseBadgeTipo(tipo) {
+  return claveTexto(tipo) === 'retiro' ? 'badge retiro' : 'badge interdeposito';
 }
 
 // Lógica de Artículos y Movimientos Múltiples
@@ -477,9 +515,9 @@ function addArticleRow() {
     <div class="stock-articulo">
       <div class="form-group">
         <label for="${articleId}-sku">SKU del Producto</label>
-        <input type="text" id="${articleId}-sku" class="sm-sku" required maxlength="7" autocomplete="off"
+        <input type="text" id="${articleId}-sku" class="sm-sku" required maxlength="40" autocomplete="off"
                spellcheck="false" placeholder="Ej: FIT0135" aria-describedby="${articleId}-sku-ayuda">
-        <small class="campo-ayuda" id="${articleId}-sku-ayuda">FIT + 4 números</small>
+        <small class="campo-ayuda" id="${articleId}-sku-ayuda">Cualquier código. Se guarda en mayúsculas y sin espacios</small>
       </div>
       <div class="form-group">
         <label for="${articleId}-cant">Cantidad Total</label>
@@ -527,65 +565,130 @@ function addVariationRow(btn, nombre = '', valor = '') {
 
 /* ── Validación de movimientos de stock (registrar y editar) ── */
 
-// SKU válido: "FIT" + 4 números (ej: FIT0135)
-const SKU_REGEX = /^FIT\d{4}$/;
+// Tipo, depósitos y SKU son texto libre: estos se sugieren en el formulario,
+// pero se puede escribir cualquier otro (entran códigos y depósitos nuevos).
 const TIPOS_STOCK = ['Ingreso', 'Interdeposito', 'Retiro'];
+const ETIQUETAS_TIPO_STOCK = { Ingreso: 'Carga inicial / compra', Interdeposito: 'Entre depósitos', Retiro: 'Retiro / venta' };
 const DEPOSITOS_STOCK = ['Gaona 3735', 'Concordia 926'];
+
+// Tipos y depósitos que ya se usaron en movimientos (los carga cargarSugerenciasStock):
+// se suman a las sugerencias, así uno nuevo aparece en la lista desde la segunda vez.
+let tiposUsadosStock = [];
+let depositosUsadosStock = [];
 
 // Mayúsculas y sin espacios: "fit 0135" → "FIT0135"
 function normalizarSku(valor) {
   return (valor || '').toUpperCase().replace(/\s+/g, '');
 }
 
-// Qué depósito pide cada tipo: Ingreso → solo destino, Retiro → solo origen,
-// Interdepósito → los dos. Sin tipo elegido no se pide ninguno.
-function depositosPorTipo(tipo) {
-  return {
-    origen:  tipo === 'Interdeposito' || tipo === 'Retiro',
-    destino: tipo === 'Interdeposito' || tipo === 'Ingreso'
-  };
+// Para comparar textos sin importar mayúsculas, tildes ni espacios: "Inter depósito" = "interdeposito"
+function claveTexto(valor) {
+  return String(valor ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/\s+/g, '');
 }
 
-// Muestra solo los depósitos que pide el tipo y los marca como obligatorios
-function aplicarDepositosPorTipo(tipoSel, origenSel, destinoSel) {
-  const pide = depositosPorTipo(tipoSel.value);
-  [[origenSel, pide.origen], [destinoSel, pide.destino]].forEach(([sel, visible]) => {
-    sel.closest('.form-group').classList.toggle('hidden', !visible);
-    sel.required = visible;
-    if (!visible) limpiarErrorCampo(sel);
+// Junta listas de textos sin repetir (sin importar mayúsculas ni tildes): queda el primero que aparece
+function unirSinRepetir(...listas) {
+  const vistos = new Map();
+  listas.flat().forEach(valor => {
+    const limpio = String(valor ?? '').replace(/\s+/g, ' ').trim();
+    const clave = claveTexto(limpio);
+    if (clave && !vistos.has(clave)) vistos.set(clave, limpio);
   });
+  return [...vistos.values()];
+}
+
+const tiposSugeridos = () => unirSinRepetir(TIPOS_STOCK, tiposUsadosStock);
+const depositosSugeridos = () => unirSinRepetir(DEPOSITOS_STOCK, depositosUsadosStock);
+
+// Deja el texto prolijo y, si es uno ya conocido escrito distinto ("interdepósito",
+// "gaona 3735"), lo escribe como ese: así no quedan dos versiones del mismo.
+function canonizar(valor, conocidos) {
+  const limpio = String(valor ?? '').replace(/\s+/g, ' ').trim();
+  const clave = claveTexto(limpio);
+  return conocidos.find(c => claveTexto(c) === clave) || limpio;
+}
+const canonizarTipo = valor => canonizar(valor, tiposSugeridos());
+const canonizarDeposito = valor => canonizar(valor, depositosSugeridos());
+
+function renderSugerenciasStock() {
+  const opciones = (valores, etiquetas = {}) => valores
+    .map(v => `<option value="${escaparHtml(v)}">${escaparHtml(etiquetas[v] || '')}</option>`).join('');
+  document.getElementById('lista-tipos-stock').innerHTML = opciones(tiposSugeridos(), ETIQUETAS_TIPO_STOCK);
+  document.getElementById('lista-depositos-stock').innerHTML = opciones(depositosSugeridos());
+}
+
+async function cargarSugerenciasStock() {
+  try {
+    const movs = await getValoresUsadosStock();
+    tiposUsadosStock = unirSinRepetir(movs.map(m => m.tipo));
+    depositosUsadosStock = unirSinRepetir(movs.flatMap(m => [m.deposito_origen, m.deposito_destino]));
+  } catch (err) {
+    console.warn('Sin sugerencias de tipos y depósitos usados:', err.message);
+  }
+  renderSugerenciasStock();
+}
+
+// Qué depósito pide cada tipo: Ingreso → solo destino, Retiro → solo origen,
+// Interdepósito → los dos. Un tipo nuevo muestra los dos, pero ninguno es
+// obligatorio (el origen resta stock y el destino suma). Sin tipo no se pide ninguno.
+function depositosPorTipo(tipo) {
+  const t = canonizarTipo(tipo);
+  if (!t) return { origen: false, destino: false, obligatorio: false, nuevo: false };
+  if (!TIPOS_STOCK.includes(t)) return { origen: true, destino: true, obligatorio: false, nuevo: true };
+  return { origen: t !== 'Ingreso', destino: t !== 'Retiro', obligatorio: true, nuevo: false };
+}
+
+// Muestra solo los depósitos que pide el tipo, marca los obligatorios y
+// explica debajo del tipo qué pasa con uno nuevo
+function aplicarDepositosPorTipo(tipoInput, origenInput, destinoInput) {
+  const pide = depositosPorTipo(tipoInput.value);
+  [[origenInput, pide.origen], [destinoInput, pide.destino]].forEach(([campo, visible]) => {
+    campo.closest('.form-group').classList.toggle('hidden', !visible);
+    campo.required = visible && pide.obligatorio;
+    if (!visible) limpiarErrorCampo(campo);
+  });
+  const ayuda = document.getElementById(tipoInput.getAttribute('aria-describedby'));
+  if (ayuda) {
+    ayuda.textContent = pide.nuevo
+      ? 'Tipo nuevo: el depósito de origen resta stock y el de destino suma. Los dos son opcionales'
+      : 'Elegí uno de la lista o escribí uno nuevo';
+  }
+}
+
+function aplicarDepositosDelForm(form) {
+  aplicarDepositosPorTipo(
+    form.querySelector('.stock-tipo'),
+    form.querySelector('.stock-origen'),
+    form.querySelector('.stock-destino')
+  );
 }
 
 function toggleStockFormFields() {
-  aplicarDepositosPorTipo(
-    document.getElementById('sm-tipo'),
-    document.getElementById('sm-origen'),
-    document.getElementById('sm-destino')
-  );
+  aplicarDepositosDelForm(document.getElementById('stock-move-form'));
 }
 
 function toggleStockEditFields() {
-  aplicarDepositosPorTipo(
-    document.getElementById('se-tipo'),
-    document.getElementById('se-origen'),
-    document.getElementById('se-destino')
-  );
+  aplicarDepositosDelForm(document.getElementById('stock-edit-form'));
 }
 
 // Errores de tipo y depósitos. Devuelve [[campo, mensaje], ...]
-function validarCabeceraStock(tipoSel, origenSel, destinoSel) {
-  if (!TIPOS_STOCK.includes(tipoSel.value)) return [[tipoSel, 'Elegí el tipo de movimiento']];
+function validarCabeceraStock(tipoInput, origenInput, destinoInput) {
+  tipoInput.value = canonizarTipo(tipoInput.value);
+  origenInput.value = canonizarDeposito(origenInput.value);
+  destinoInput.value = canonizarDeposito(destinoInput.value);
+  if (!tipoInput.value) return [[tipoInput, 'Elegí o escribí el tipo de movimiento']];
 
   const errores = [];
-  const pide = depositosPorTipo(tipoSel.value);
-  if (pide.origen && !DEPOSITOS_STOCK.includes(origenSel.value)) {
-    errores.push([origenSel, 'Elegí el depósito de origen']);
+  const pide = depositosPorTipo(tipoInput.value);
+  if (pide.obligatorio && pide.origen && !origenInput.value) {
+    errores.push([origenInput, 'Elegí o escribí el depósito de origen']);
   }
-  if (pide.destino && !DEPOSITOS_STOCK.includes(destinoSel.value)) {
-    errores.push([destinoSel, 'Elegí el depósito de destino']);
+  if (pide.obligatorio && pide.destino && !destinoInput.value) {
+    errores.push([destinoInput, 'Elegí o escribí el depósito de destino']);
   }
-  if (pide.origen && pide.destino && origenSel.value && origenSel.value === destinoSel.value) {
-    errores.push([destinoSel, 'El destino tiene que ser distinto del origen']);
+  if (pide.origen && pide.destino && origenInput.value &&
+      claveTexto(origenInput.value) === claveTexto(destinoInput.value)) {
+    errores.push([destinoInput, 'El destino tiene que ser distinto del origen']);
   }
   return errores;
 }
@@ -597,8 +700,6 @@ function validarArticuloStock(skuInput, cantidadInput, varRows) {
   skuInput.value = normalizarSku(skuInput.value);
   if (!skuInput.value) {
     errores.push([skuInput, 'Ingresá el SKU']);
-  } else if (!SKU_REGEX.test(skuInput.value)) {
-    errores.push([skuInput, 'Formato incorrecto: FIT + 4 números (ej: FIT0135)']);
   }
 
   const cantidad = Number(cantidadInput.value);
@@ -680,10 +781,29 @@ function prepararValidacionStock(form) {
     e.target.value = normalizado;
     e.target.setSelectionRange(pos, pos);
   });
+  // Mientras se escribe el tipo, los depósitos se actualizan salvo que lo escrito todavía
+  // pueda completarse a uno de la lista ("Inter" → espera a "Interdeposito"): así no aparecen
+  // y desaparecen con cada letra, y con un tipo nuevo ya están a la vista al pasar al campo siguiente.
+  form.addEventListener('input', e => {
+    if (!e.target.classList.contains('stock-tipo')) return;
+    const clave = claveTexto(e.target.value);
+    const claves = tiposSugeridos().map(claveTexto);
+    const aMedioEscribir = clave && !claves.includes(clave) && claves.some(c => c.startsWith(clave));
+    if (!aMedioEscribir) aplicarDepositosDelForm(form);
+  });
+  // Al salir del campo, el tipo o depósito queda escrito prolijo ("ingreso" → "Ingreso")
+  form.addEventListener('change', e => {
+    const campo = e.target;
+    if (campo.classList.contains('stock-tipo')) campo.value = canonizarTipo(campo.value);
+    else if (campo.classList.contains('stock-deposito')) campo.value = canonizarDeposito(campo.value);
+    else return;
+    aplicarDepositosDelForm(form);
+  });
 }
 
 prepararValidacionStock(document.getElementById('stock-move-form'));
 prepararValidacionStock(document.getElementById('stock-edit-form'));
+renderSugerenciasStock();
 
 // Al cambiar tipo, depósitos, SKU o cantidad se revisa el aviso de artículo rutinario.
 // Va después de prepararValidacionStock: así ve el SKU ya pasado a mayúsculas.
@@ -699,6 +819,9 @@ document.getElementById('stock-move-form').onsubmit = async (e) => {
   const destinoSel = document.getElementById('sm-destino');
 
   const errores = validarCabeceraStock(tipoSel, origenSel, destinoSel);
+  // Por si el tipo se escribió y se mandó con Enter sin salir del campo:
+  // los depósitos a la vista tienen que ser los que pide ese tipo
+  toggleStockFormFields();
   const movimientos = [];
   const depositos = depositosAGuardar(tipoSel.value, origenSel.value, destinoSel.value);
   const articleRows = [...document.querySelectorAll('#articles-container .article-row')];
@@ -743,9 +866,10 @@ document.getElementById('stock-move-form').onsubmit = async (e) => {
     addArticleRow(); // Reiniciar con una fila vacía
     toggleStockFormFields();
 
-    // Actualizar actividad reciente y métricas
+    // Actualizar actividad reciente, métricas y sugerencias (por si se escribió un tipo o depósito nuevo)
     renderRecentMovements();
     cargarMetricasStock();
+    cargarSugerenciasStock();
 
     // Si el modal de búsqueda está abierto, refrescar resultados
     if (document.getElementById('stockSearchModal').classList.contains('active')) {
@@ -884,6 +1008,7 @@ function switchView(viewId, btnElement, titleText) {
   if (viewId === 'view-stock') {
     renderRecentMovements();
     cargarMetricasStock();
+    cargarSugerenciasStock();
     // Limpiar buscador de stock al entrar
     document.getElementById('stock-search-input').value = '';
     document.getElementById('stock-result-container').classList.add('hidden');
@@ -1333,11 +1458,11 @@ function abrirEdicionMovimiento(id) {
   const form = document.getElementById('stock-edit-form');
   limpiarErroresForm(form);
 
-  // Un dato viejo que no es una opción válida queda sin elegir y la validación lo pide
+  // Tipo y depósitos son texto libre: se muestran tal cual están guardados
   document.getElementById('se-id').value = m.id;
-  document.getElementById('se-tipo').value = TIPOS_STOCK.includes(m.tipo) ? m.tipo : '';
-  document.getElementById('se-origen').value = DEPOSITOS_STOCK.includes(m.deposito_origen) ? m.deposito_origen : '';
-  document.getElementById('se-destino').value = DEPOSITOS_STOCK.includes(m.deposito_destino) ? m.deposito_destino : '';
+  document.getElementById('se-tipo').value = m.tipo || '';
+  document.getElementById('se-origen').value = m.deposito_origen || '';
+  document.getElementById('se-destino').value = m.deposito_destino || '';
   document.getElementById('se-sku').value = normalizarSku(m.sku);
   document.getElementById('se-cantidad').value = m.cantidad ?? '';
 
@@ -1375,6 +1500,7 @@ document.getElementById('stock-edit-form').onsubmit = async (e) => {
     ...validarCabeceraStock(tipoSel, origenSel, destinoSel),
     ...validarArticuloStock(skuInput, cantidadInput, varRows)
   ];
+  toggleStockEditFields(); // por si se mandó con Enter sin salir del tipo
   if (errores.length) return mostrarErroresForm(form, errores);
   limpiarErroresForm(form);
 
@@ -1396,6 +1522,7 @@ document.getElementById('stock-edit-form').onsubmit = async (e) => {
     closeModal('stockEditModal');
     renderRecentMovements();
     cargarMetricasStock();
+    cargarSugerenciasStock();
     if (document.getElementById('stockSearchModal').classList.contains('active')) {
       searchStock();
     }
@@ -1455,17 +1582,14 @@ async function renderRecentMovements() {
       const fecha = new Date(m.fecha).toLocaleString('es-ES', { 
         day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' 
       });
-      const depos = m.tipo === 'Ingreso' ? `→ ${m.deposito_destino}` :
-                   m.tipo === 'Retiro' ? `${m.deposito_origen} →` :
-                   `${m.deposito_origen} → ${m.deposito_destino}`;
-      
-      let typeClass = m.tipo === 'Ingreso' ? 'badge interdeposito' : 
-                      m.tipo === 'Retiro' ? 'badge retiro' : 'badge interdeposito';
+      // Tipo, depósitos y SKU son texto libre: todo lo que va al HTML pasa por escaparHtml
+      const depos = escaparHtml(textoDepositos(m));
+      const sku = escaparHtml(m.sku);
 
       let varHtml = '';
       if (m.variaciones && Array.isArray(m.variaciones) && m.variaciones.length > 0) {
         varHtml = `<div style="font-size: 10px; color: var(--neutral); margin-top: 4px;">
-          ${m.variaciones.map(v => `${v.nombre}: ${v.valor}`).join(' | ')}
+          ${m.variaciones.map(v => `${escaparHtml(v.nombre)}: ${escaparHtml(v.valor)}`).join(' | ')}
         </div>`;
       }
 
@@ -1476,7 +1600,7 @@ async function renderRecentMovements() {
 
       const botonEditar = puedeEditarMovimiento(m) ? `
         <button type="button" class="btn-edit" onclick="abrirEdicionMovimiento('${m.id}')"
-                aria-label="Editar movimiento de ${m.sku}">
+                aria-label="Editar movimiento de ${sku}">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 20h9" />
             <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
@@ -1486,7 +1610,7 @@ async function renderRecentMovements() {
 
       const botonEliminar = puedeEliminarMovimiento(m) ? `
         <button type="button" class="btn-remove" onclick="eliminarMovimientoStock('${m.id}', this)"
-                aria-label="Eliminar movimiento de ${m.sku}">
+                aria-label="Eliminar movimiento de ${sku}">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="3 6 5 6 21 6" />
             <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
@@ -1506,14 +1630,14 @@ async function renderRecentMovements() {
           <td data-label="Fecha/Hora">${fecha}</td>
           <td data-label="SKU">
             <div>
-              <strong style="color: var(--primary); cursor: pointer;"
-                      onclick="document.getElementById('stock-search-input').value='${m.sku}'; openModal('stockSearchModal'); searchStock();">
-                ${m.sku}
+              <strong style="color: var(--primary); cursor: pointer;" data-sku="${sku}"
+                      onclick="abrirBuscadorSku(this.dataset.sku)">
+                ${sku}
               </strong>
               ${varHtml}
             </div>
           </td>
-          <td data-label="Tipo"><span class="${typeClass}">${m.tipo}</span></td>
+          <td data-label="Tipo"><span class="${claseBadgeTipo(m.tipo)}">${escaparHtml(m.tipo)}</span></td>
           <td data-label="Cant." style="font-weight: 600;">${m.cantidad}</td>
           <td data-label="Depósitos" style="font-size: 12px; color: var(--text-secondary);">${depos}</td>
           <td class="mov-acciones">${accionHtml}</td>
@@ -1653,7 +1777,7 @@ function renderMetricasStock() {
     return `
       <tr>
         <td data-label="SKU" class="cell-title">
-          <button type="button" class="sku-link" onclick="abrirBuscadorSku('${sku}')"
+          <button type="button" class="sku-link" data-sku="${sku}" onclick="abrirBuscadorSku(this.dataset.sku)"
                   aria-label="Ver stock de ${sku}">${sku}</button>
         </td>
         <td data-label="Ruta" class="cell-ruta" style="font-size: 12px; color: var(--text-secondary);"
@@ -1667,9 +1791,10 @@ function renderMetricasStock() {
   }).join('');
 }
 
-// "Gaona 3735" → "Gaona": en la tabla de métricas alcanza con el nombre (la dirección va en el title)
+// "Gaona 3735" → "Gaona": en la tabla de métricas alcanza con el nombre (la dirección va en el title).
+// Un depósito sin número al final queda entero ("Depósito Norte").
 function depositoCorto(deposito) {
-  return String(deposito || '').split(' ')[0];
+  return String(deposito || '').replace(/\s+\d+$/, '');
 }
 
 function abrirBuscadorSku(sku) {
@@ -1682,9 +1807,10 @@ function abrirBuscadorSku(sku) {
 // cargada es menor a la habitual, lo dice debajo del artículo. Es solo un consejo:
 // no frena el registro. Si el mismo SKU está en varias filas, se compara la suma.
 function actualizarAvisosRutina() {
-  const tipo = document.getElementById('sm-tipo').value;
-  const origen = document.getElementById('sm-origen').value;
-  const destino = document.getElementById('sm-destino').value;
+  // Lo escrito pasa a como se guarda ("interdepósito" → "Interdeposito"), igual que al registrar
+  const tipo = canonizarTipo(document.getElementById('sm-tipo').value);
+  const origen = canonizarDeposito(document.getElementById('sm-origen').value);
+  const destino = canonizarDeposito(document.getElementById('sm-destino').value);
   const filas = [...document.querySelectorAll('#articles-container .article-row')];
 
   const leerFila = fila => ({
@@ -1695,7 +1821,7 @@ function actualizarAvisosRutina() {
   const totalPorSku = new Map();
   filas.forEach(fila => {
     const { sku, cantidad } = leerFila(fila);
-    if (SKU_REGEX.test(sku) && cantidad > 0) totalPorSku.set(sku, (totalPorSku.get(sku) || 0) + cantidad);
+    if (sku && cantidad > 0) totalPorSku.set(sku, (totalPorSku.get(sku) || 0) + cantidad);
   });
 
   filas.forEach(fila => {
