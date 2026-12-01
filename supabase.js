@@ -183,15 +183,54 @@ async function getOrCreateJornada(targetDate = null) {
 
 async function getDashboardData(targetDate = null) {
   const jornada = await getOrCreateJornada(targetDate);
-  
-  // Ejecutamos las consultas en paralelo para mejorar la velocidad
-  const [detalles, histEnvios, histErrores] = await Promise.all([
-    sbFetch(`movimientos_detalle?jornada_id=eq.${jornada.id}&order=creado_en.asc`, { method: 'GET' }),
-    sbFetch(`historial_envios?jornada_id=eq.${jornada.id}&order=registrado_en.asc`, { method: 'GET' }),
-    sbFetch(`historial_errores?jornada_id=eq.${jornada.id}&order=registrado_en.asc`, { method: 'GET' })
-  ]);
+  const detalles = await sbFetch(`movimientos_detalle?jornada_id=eq.${jornada.id}&order=creado_en.asc`, { method: 'GET' });
+  return { jornada, detalles };
+}
 
-  return { jornada, detalles, histEnvios, histErrores };
+// ─────────────────────────────────────────────
+// ENVÍOS: conteo en Drive + historial por día
+// ─────────────────────────────────────────────
+// Cuenta los envíos de una fecha ('AAAA-MM-DD'; null = hoy) en Drive. La Edge Function
+// además guarda el conteo en envios_diarios (responde guardado: true).
+async function contarEnviosDrive(date = null) {
+  const token = currentSession ? currentSession.access_token : SUPABASE_ANON;
+  const res = await fetch(`${SUPABASE_URL}/functions/v1/conteo-envios-drive`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(date ? { date } : {})
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Error en conteo de Drive');
+  return data;
+}
+
+// Pedidos sumados por período. agrupar: 'day' | 'month' | 'year'; desde/hasta 'AAAA-MM-DD' o null.
+// Cada fila: { periodo, dias (con envíos), flex, turbo, ..., total }.
+async function getEnviosResumen(agrupar, desde = null, hasta = null) {
+  return sbFetch('rpc/envios_resumen', {
+    method: 'POST',
+    body: JSON.stringify({ p_agrupar: agrupar, p_desde: desde, p_hasta: hasta })
+  });
+}
+
+// Día con más pedidos del rango (null si no hay ninguno).
+async function getMejorDiaEnvios(desde = null, hasta = null) {
+  let q = 'envios_diarios?select=fecha,total&total=gt.0&order=total.desc,fecha.desc&limit=1';
+  if (desde) q += `&fecha=gte.${desde}`;
+  if (hasta) q += `&fecha=lte.${hasta}`;
+  const rows = await sbFetch(q, { method: 'GET' });
+  return rows[0] || null;
+}
+
+// Primera fecha guardada en el historial (null si está vacío).
+async function getPrimeraFechaEnvios() {
+  const rows = await sbFetch('envios_diarios?select=fecha&order=fecha.asc&limit=1', { method: 'GET' });
+  return rows[0]?.fecha || null;
+}
+
+// Fechas guardadas en un rango y cuándo se contaron.
+async function getConteosGuardados(desde, hasta) {
+  return sbFetch(`envios_diarios?select=fecha,actualizado_en&fecha=gte.${desde}&fecha=lte.${hasta}`, { method: 'GET' });
 }
 
 async function updateJornada(jornadaId, patch) {

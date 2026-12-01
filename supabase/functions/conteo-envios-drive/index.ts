@@ -9,10 +9,20 @@
 //   • Si la carpeta SOLO tiene PDFs → suma la CANTIDAD DE PÁGINAS de
 //     cada PDF (1 PDF de 4 hojas = 4 pedidos).
 //
-//  Body (POST): { "date": "01-07" }   // acepta también "2026-07-01" o "01-07-2026"
+//  Las carpetas se llaman "DD-MM" (sin año): se toma la carpeta cuyo nombre coincide
+//  (también "2-11" = "02-11") y que fue creada cerca de esa fecha (±90 días), para no
+//  mezclar el 10-04 de un año con el del año siguiente.
+//
+//  Además GUARDA el conteo en la tabla envios_diarios (una fila por fecha, se pisa con
+//  el último conteo) para el gráfico "Pedidos por día". Escribe con la service role key
+//  (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY, que Supabase ya define en toda Edge Function).
+//  Las fechas futuras no se guardan. Si falla el guardado, el conteo se devuelve igual.
+//
+//  Body (POST): { "date": "2026-07-01" }   // acepta también "01-07-2026" o "01-07"
+//               (sin año = el último 01-07 que no esté en el futuro; sin fecha = hoy en Argentina)
 //  Respuesta:
 //   {
-//     "fecha": "01-07",
+//     "fecha": "01-07", "fecha_iso": "2026-07-01", "guardado": true,
 //     "logistica_caminos": { "flex": N, "turbo": N, "manuales": N, "total": N },
 //     "colecta": N, "transporte": N, "local": N, "andreani": N,
 //     "total_general": N
@@ -81,7 +91,7 @@ async function listChildren(token: string, parentId: string) {
   do {
     const url = new URL("https://www.googleapis.com/drive/v3/files");
     url.searchParams.set("q", `'${parentId}' in parents and trashed=false`);
-    url.searchParams.set("fields", "nextPageToken,files(id,name,mimeType)");
+    url.searchParams.set("fields", "nextPageToken,files(id,name,mimeType,createdTime)");
     url.searchParams.set("pageSize", "1000");
     if (pageToken) url.searchParams.set("pageToken", pageToken);
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -112,11 +122,28 @@ const isImage = (f: any) => (f.mimeType || "").startsWith("image/");
 //   "porArchivo" → cada archivo subido cuenta como 1 pedido (cualquier tipo). Ej: Manuales.
 type CountMode = "auto" | "porArchivo";
 
+// Fecha pedida: "DD-MM" (nombre de carpeta) + "YYYY-MM-DD" (con año).
+type Fecha = { ddmm: string; iso: string };
+
+// Nombre de carpeta → "DD-MM" ("2-11" → "02-11"); null si no es una fecha.
+function folderDate(name: string): string | null {
+  const m = (name || "").trim().match(/^(\d{1,2})-(\d{1,2})$/);
+  return m ? `${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : null;
+}
+
+// Las carpetas no tienen año: solo vale la creada cerca de la fecha pedida.
+const VENTANA_DIAS = 90;
+function creadaCerca(f: any, iso: string): boolean {
+  if (!f.createdTime) return true;
+  const diff = Math.abs(Date.parse(f.createdTime) - Date.parse(`${iso}T12:00:00-03:00`));
+  return diff <= VENTANA_DIAS * 86_400_000;
+}
+
 // Cuenta los envíos de UNA carpeta de categoría para una fecha concreta.
-async function countCategory(token: string, parentId: string, fecha: string, mode: CountMode = "auto"): Promise<number> {
+async function countCategory(token: string, parentId: string, fecha: Fecha, mode: CountMode = "auto"): Promise<number> {
   // Puede haber más de una carpeta con el mismo nombre de fecha → sumamos todas.
   const dateFolders = (await listChildren(token, parentId))
-    .filter((f) => isFolder(f) && f.name === fecha);
+    .filter((f) => isFolder(f) && folderDate(f.name) === fecha.ddmm && creadaCerca(f, fecha.iso));
   if (dateFolders.length === 0) return 0;
 
   let total = 0;
@@ -144,20 +171,56 @@ async function countCategory(token: string, parentId: string, fecha: string, mod
   return total;
 }
 
-// "2026-07-01" | "01-07-2026" | "01-07"  → "01-07"
-function normalizeDate(input: string | undefined): string {
-  if (!input) {
-    const now = new Date();
-    return `${String(now.getDate()).padStart(2, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}`;
-  }
-  const s = input.trim();
+// Hoy en Argentina, "YYYY-MM-DD".
+function hoyArgentina(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Argentina/Buenos_Aires" }).format(new Date());
+}
+
+const pad = (n: string | number) => String(n).padStart(2, "0");
+
+// "2026-07-01" | "01-07-2026" | "01-07" | nada (hoy)  →  { ddmm: "01-07", iso: "2026-07-01" }
+function normalizeDate(input: string | undefined): Fecha {
+  const hoy = hoyArgentina();
+  const s = (input || "").trim();
+  if (!s) return { ddmm: `${hoy.slice(8, 10)}-${hoy.slice(5, 7)}`, iso: hoy };
+
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/); // YYYY-MM-DD
-  if (m) return `${m[3]}-${m[2]}`;
+  if (m) return { ddmm: `${m[3]}-${m[2]}`, iso: s };
   m = s.match(/^(\d{2})-(\d{2})-(\d{4})$/); // DD-MM-YYYY
-  if (m) return `${m[1]}-${m[2]}`;
-  m = s.match(/^(\d{1,2})-(\d{1,2})$/); // DD-MM
-  if (m) return `${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+  if (m) return { ddmm: `${m[1]}-${m[2]}`, iso: `${m[3]}-${m[2]}-${m[1]}` };
+  m = s.match(/^(\d{1,2})-(\d{1,2})$/); // DD-MM → el último que no esté en el futuro
+  if (m) {
+    const [dd, mm] = [pad(m[1]), pad(m[2])];
+    let anio = Number(hoy.slice(0, 4));
+    if (`${anio}-${mm}-${dd}` > hoy) anio -= 1;
+    return { ddmm: `${dd}-${mm}`, iso: `${anio}-${mm}-${dd}` };
+  }
   throw new Error("Formato de fecha no reconocido: " + input);
+}
+
+// Guarda (o pisa) el conteo de la fecha en envios_diarios. Devuelve si se guardó.
+async function guardarConteo(iso: string, c: Record<string, number>): Promise<boolean> {
+  if (iso > hoyArgentina()) return false; // una fecha futura todavía no tiene envíos
+  const url = Deno.env.get("SUPABASE_URL");
+  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !key) return false;
+  try {
+    const res = await fetch(`${url}/rest/v1/envios_diarios?on_conflict=fecha`, {
+      method: "POST",
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates,return=minimal",
+      },
+      body: JSON.stringify({ fecha: iso, ...c, actualizado_en: new Date().toISOString() }),
+    });
+    if (!res.ok) console.error("envios_diarios:", res.status, await res.text());
+    return res.ok;
+  } catch (err) {
+    console.error("envios_diarios:", err);
+    return false;
+  }
 }
 
 Deno.serve(async (req: Request) => {
@@ -183,9 +246,13 @@ Deno.serve(async (req: Request) => {
     const logisticaTotal = flex + turbo + manuales;
     const totalGeneral = logisticaTotal + colecta + transporte + local + andreani;
 
+    const guardado = await guardarConteo(fecha.iso, { flex, turbo, manuales, colecta, transporte, local, andreani });
+
     return new Response(
       JSON.stringify({
-        fecha,
+        fecha: fecha.ddmm,
+        fecha_iso: fecha.iso,
+        guardado,
         logistica_caminos: { flex, turbo, manuales, total: logisticaTotal },
         colecta,
         transporte,

@@ -11,7 +11,8 @@ movimientos internos y un buscador de stock. También genera un Excel con el lis
 de Andreani del día.
 
 El dato central —la cantidad de envíos— **no se carga a mano**: se **cuenta en vivo desde
-Google Drive**, leyendo las carpetas de etiquetas que el equipo sube durante la jornada.
+Google Drive**, leyendo las carpetas de etiquetas que el equipo sube durante la jornada. Cada
+conteo queda guardado por fecha, y el gráfico "Pedidos por día" muestra ese historial.
 
 ## Stack
 
@@ -68,12 +69,14 @@ si hay sesión, el `access_token` del usuario.
 | `profiles` | Usuario + flags de permiso (ver abajo). Se crea 1 por cuenta de Auth. |
 | `jornadas` | Una fila por fecha. Guarda errores/movimientos de ese día. |
 | `movimientos_detalle` | Movimientos internos del día (interdepósito, retiros, etc.). |
-| `historial_envios` / `historial_errores` | Puntos horarios para los gráficos. |
+| `envios_diarios` | Pedidos por canal de cada fecha (gráfico "Pedidos por día"). Solo la escribe `conteo-envios-drive`. |
+| `historial_envios` / `historial_errores` | Puntos horarios de la carga de jornada (ya no se muestran). |
 | `stock_movimientos` | Historial de stock por SKU (buscador de stock). |
 | `drive_archivos_procesados` | Registro de archivos de Drive ya procesados. |
 
-> Los **envíos** NO salen de una tabla: se cuentan en vivo desde Drive (Edge Function). Lo que
-> sí vive en `jornadas` son los **errores** y los **movimientos internos**.
+> Los **envíos** del día NO salen de una tabla: se cuentan en vivo desde Drive (Edge Function), que
+> además guarda cada conteo en `envios_diarios` para el historial. Lo que sí vive en `jornadas`
+> son los **errores** y los **movimientos internos**.
 
 **Cambios de base (SQL):** van en `supabase/migrations/*.sql` y se corren **a mano** en
 Supabase → SQL Editor (no hay CLI ni deploy automático). En `stock_movimientos`, la base completa
@@ -90,7 +93,7 @@ Al borrar una cuenta se conserva el historial: `audit_logs.user_id` no tiene FK 
 
 | Función | Qué hace |
 |---------|----------|
-| `conteo-envios-drive` | Cuenta los envíos de una fecha leyendo las carpetas de Drive. Alimenta el dashboard. |
+| `conteo-envios-drive` | Cuenta los envíos de una fecha leyendo las carpetas de Drive y guarda el conteo en `envios_diarios`. Alimenta el dashboard. |
 | `andreani-listado` | Lee los PDF de `Andreani/DD-MM`, parsea destinatario + tracking y arma el Excel. |
 | `manage-users` | Alta/baja/edición de usuarios (usada por el panel de admin). |
 
@@ -111,6 +114,10 @@ Regla de conteo (en `conteo-envios-drive/index.ts`):
 - Carpeta con **fotos** → cuenta la **cantidad de archivos** (1 archivo = 1 pedido).
 - Carpeta **solo con PDFs** → suma las **páginas** de los PDF (1 PDF de 4 hojas = 4 pedidos).
 - **Excepción Manuales** (modo `"porArchivo"`): cada archivo = 1 pedido, sin contar páginas.
+
+Las carpetas no tienen año: solo cuenta la creada cerca de la fecha pedida (±90 días según
+`createdTime`), así el `10-04` de 2027 no suma el de 2026. Los nombres sin cero (`2-11`) cuentan
+como `02-11`.
 
 Los **IDs de carpeta de Drive están hardcodeados** (constante `FOLDERS` en el `index.ts`).
 Si se mueven/recrean carpetas en Drive, hay que actualizar esos IDs.
@@ -183,6 +190,16 @@ usar la de tu propio proyecto.
 - `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
   usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
   Borrar/editar sí está restringido (dueño o admin).
+- **Pedidos por día** (dashboard, debajo de los canales; reemplazó "Comparativa del Día" y
+  "Control de Calidad", y los errores informados pasaron al lado del total del día): barras
+  apiladas por canal desde `envios_diarios`, agrupadas por día (un mes), mes (un año) o año, con
+  la función `envios_resumen()` (migración `20261201_envios_diarios.sql`, aplicada el 01/12/2026).
+  Lógica en `app.js` (`initHistorial`, `cargarHistorial`). Un día sin fila = nunca se contó (sin
+  barra, no es 0). El conteo de cada fecha se guarda cuando alguien la mira en el dashboard; al
+  abrirse, el dashboard vuelve a contar los últimos 10 días que falten o que se contaron antes de
+  que termine el día (`completarHistorialReciente`). El historial se cargó desde el 09/04/2026
+  (inicio de las carpetas en Drive) llamando a la función fecha por fecha. Los colores de canal son
+  una paleta validada para daltonismo en ese orden (`CANALES`): si se reordena, revalidar.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).
   Si Andreani vuelve a cambiar el diseño, el Excel sale vacío: usar el modo `debug` de la función
   para ver el texto crudo y ajustar el parser (ver su `DEPLOY.md`).

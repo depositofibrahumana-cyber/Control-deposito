@@ -459,6 +459,216 @@ header h2 {
   position: relative;
 }
 
+/* Total del día: errores informados al lado del total */
+.total-row-cifras {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+}
+
+.errores-dia {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding-right: var(--space-6);
+  border-right: 1px solid var(--border);
+}
+
+.errores-dia-label {
+  font-size: var(--text-overline);
+  color: var(--neutral);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.errores-dia-valor {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: var(--text-subhead);
+  font-weight: 700;
+  line-height: 1;
+  color: var(--danger);
+}
+
+/* ── Pedidos por día (gráfico temporal) ── */
+.hist-controles {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.segmented-btn {
+  font-family: 'DM Sans', sans-serif;
+  font-size: var(--text-small);
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  height: 30px;
+  padding: 0 var(--space-4);
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.segmented-btn:hover { color: var(--text-primary); }
+
+.segmented-btn.active {
+  background: var(--surface);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.segmented-btn:focus-visible,
+.btn-icono:focus-visible,
+.hist-tabla summary:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.35);
+}
+
+.periodo-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.periodo-label {
+  min-width: 140px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.btn-icono {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-icono:hover:not(:disabled) {
+  background: var(--bg);
+  border-color: var(--neutral);
+  color: var(--text-primary);
+}
+
+.btn-icono:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.hist-resumen {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+}
+
+.hist-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  min-width: 0;
+}
+
+.hist-stat-label {
+  font-size: var(--text-overline);
+  color: var(--neutral);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+}
+
+.hist-stat-valor {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+.hist-stat-nota {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.hist-chart {
+  height: 320px;
+}
+
+.hist-chart canvas {
+  transition: opacity 0.2s ease;
+}
+
+/* Recarga: el gráfico queda a media opacidad hasta que llegan los datos */
+.hist-chart.cargando canvas { opacity: 0.5; }
+
+.hist-vacio {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-small);
+  color: var(--neutral);
+  pointer-events: none;
+}
+
+.hist-tabla {
+  margin-top: var(--space-4);
+}
+
+.hist-tabla summary {
+  display: inline-block;
+  font-size: var(--text-small);
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.hist-tabla summary:hover { color: var(--text-primary); }
+
+.hist-tabla .table-container {
+  margin-top: var(--space-3);
+  max-height: 360px;
+  overflow: auto;
+}
+
+.hist-tabla th { position: sticky; top: 0; }
+
+.hist-tabla th.num,
+.hist-tabla td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.hist-tabla td.total { font-weight: 600; }
+
 /* ─────────────────────────────────────────────
    TABLES
    ───────────────────────────────────────────── */
@@ -1171,6 +1381,21 @@ input::placeholder {
   .dash-toolbar-actions input[type="date"] { width: 100%; }
 
   .total-row { gap: var(--space-3); }
+  /* Si el título y las cifras no entran en una línea, las cifras bajan (alineadas a la derecha) */
+  .total-row { flex-wrap: wrap; }
+  .total-row > :first-child { flex: 1 1 200px; }
+  .total-row-cifras { gap: var(--space-4); margin-left: auto; }
+  .errores-dia { padding-right: var(--space-4); }
+
+  .hist-controles { width: 100%; justify-content: space-between; }
+  .periodo-label { min-width: 0; }
+  .hist-chart { height: 260px; }
+
+  /* Indicadores del período en 3 columnas compactas */
+  .hist-resumen { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
+  .hist-stat { padding: var(--space-2) var(--space-3); }
+  .hist-stat-valor { font-size: 18px; }
+  .hist-stat-label { font-size: 10px; letter-spacing: 0.04em; }
 
   /* KPIs en 2 columnas; si queda una sola tarjeta suelta, ocupa todo el ancho */
   .kpi-grid {

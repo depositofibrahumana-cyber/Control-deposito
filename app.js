@@ -17,10 +17,6 @@ let appData = {
 let currentUser = null;
 let currentProfile = null;
 
-// Historial para gráficos (6 puntos horarios)
-let historialEnvios  = [0, 0, 0, 0, 0, 0];
-let historialErrores = [0, 0, 0, 0, 0, 0];
-
 // Referencia a la jornada activa de Supabase
 let jornadaActual = null;
 
@@ -29,7 +25,7 @@ let jornadaActual = null;
 // ─────────────────────────────────────────────
 async function syncFromSupabase(targetDate = null) {
   try {
-    const { jornada, detalles, histEnvios, histErrores } = await getDashboardData(targetDate);
+    const { jornada, detalles } = await getDashboardData(targetDate);
     jornadaActual = jornada;
 
     // Los envíos ya NO salen de la jornada: se cuentan en vivo desde Drive
@@ -44,16 +40,6 @@ async function syncFromSupabase(targetDate = null) {
       cantidad: d.cantidad,
       deposito: d.deposito
     }));
-
-    // Reconstruir historial de gráficos
-    if (histEnvios.length > 0) {
-      historialEnvios = [0, 0, 0, 0, 0, 0];
-      histEnvios.slice(-6).forEach((h, i) => { historialEnvios[i] = h.total; });
-    }
-    if (histErrores.length > 0) {
-      historialErrores = [0, 0, 0, 0, 0, 0];
-      histErrores.slice(-6).forEach((h, i) => { historialErrores[i] = h.total; });
-    }
 
     return true;
   } catch (err) {
@@ -71,15 +57,9 @@ async function syncFromSupabase(targetDate = null) {
 // ─────────────────────────────────────────────
 async function cargarConteoDrive(targetDate = null) {
   const date = targetDate || document.getElementById('dashboard-date')?.value || null;
-  const token = currentSession ? currentSession.access_token : SUPABASE_ANON;
   try {
-    const res = await fetch(`${SUPABASE_URL}/functions/v1/conteo-envios-drive`, {
-      method: 'POST',
-      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(date ? { date } : {})
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Error en conteo de Drive');
+    // La Edge Function también guarda el conteo en envios_diarios (gráfico "Pedidos por día")
+    const data = await contarEnviosDrive(date);
 
     const lc = data.logistica_caminos || {};
     appData.envios = {
@@ -293,61 +273,407 @@ async function handleLogout() {
 Chart.defaults.color = '#9C9C9C';
 Chart.defaults.font.family = "'DM Sans', sans-serif";
 
-let myChartEnvios, myChartErrores, myChartMovimientos;
+/* ==================================
+  PEDIDOS POR DÍA (gráfico temporal)
+  Lee la tabla envios_diarios, que llena la Edge Function conteo-envios-drive cada vez
+  que cuenta una fecha (el dashboard lo hace al abrir una fecha y en cada refresco).
+  Vistas: 'day' = los días de un mes · 'month' = los meses de un año · 'year' = todos los años.
+===================================== */
 
-// Categorías del gráfico comparativo (mismo orden que las tarjetas)
-const CHART_LABELS = ['Flex', 'Turbo', 'Manuales', 'Colecta', 'Transporte', 'Local', 'Andreani'];
-const CHART_COLORS = [
-  'rgba(34,197,94,0.8)',   // Flex
-  'rgba(249,115,22,0.8)',  // Turbo
-  'rgba(99,102,241,0.8)',  // Manuales
-  'rgba(59,130,246,0.8)',  // Colecta
-  'rgba(234,179,8,0.8)',   // Transporte
-  'rgba(16,185,129,0.8)',  // Local
-  'rgba(148,163,184,0.85)' // Andreani
+// Canales en el orden en que se apilan (de abajo hacia arriba). Los colores son una paleta
+// categórica validada para daltonismo EN ESTE ORDEN: si se reordena, volver a validarla.
+const CANALES = [
+  { key: 'flex',       label: 'Flex',       color: '#2a78d6' },
+  { key: 'turbo',      label: 'Turbo',      color: '#eb6834' },
+  { key: 'manuales',   label: 'Manuales',   color: '#1baf7a' },
+  { key: 'colecta',    label: 'Colecta',    color: '#eda100' },
+  { key: 'transporte', label: 'Transporte', color: '#e87ba4' },
+  { key: 'local',      label: 'Local',      color: '#008300' },
+  { key: 'andreani',   label: 'Andreani',   color: '#6250d6' }
 ];
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
+  'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
-function enviosDataArray(envios) {
-  return [envios.flex, envios.turbo, envios.manuales, envios.colecta, envios.transporte, envios.local, envios.andreani];
+// Días anteriores a hoy que se vuelven a contar si quedaron incompletos (ver completarHistorialReciente)
+const HIST_DIAS_A_COMPLETAR = 10;
+
+let myChartHistorial = null;
+let histVista = { agrupar: 'day', ref: null }; // ref: 'AAAA-MM-01' (vista día) o 'AAAA-01-01' (vista mes)
+let histBuckets = [];        // columnas del gráfico: { clave, label, titulo }
+let histPrimeraFecha = null; // primera fecha del historial (no se navega antes)
+let histFechaSeguida = null; // fecha del dashboard que el gráfico ya siguió
+let histPedido = 0;          // descarta respuestas de un período que ya no se ve
+
+const fmtNum = n => Number(n || 0).toLocaleString('es-AR');
+const pad2 = n => String(n).padStart(2, '0');
+const capitalizar = t => t.charAt(0).toUpperCase() + t.slice(1);
+const fechaDe = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d); };
+const sumarDias = (iso, n) => { const d = fechaDe(iso); d.setDate(d.getDate() + n); return diaLocal(d); };
+
+// Período que muestra la vista: { desde, hasta } ('AAAA-MM-DD'; null = sin límite)
+function rangoHistorial(v) {
+  const [y, m] = v.ref.split('-').map(Number);
+  if (v.agrupar === 'day') {
+    return { desde: `${y}-${pad2(m)}-01`, hasta: `${y}-${pad2(m)}-${pad2(new Date(y, m, 0).getDate())}` };
+  }
+  if (v.agrupar === 'month') return { desde: `${y}-01-01`, hasta: `${y}-12-31` };
+  return { desde: null, hasta: null };
 }
 
-function initCharts() {
-  let ctxEnvios = document.getElementById('enviosChart').getContext('2d');
-  myChartEnvios = new Chart(ctxEnvios, {
-      type: 'bar',
-      data: {
-          labels: CHART_LABELS,
-          datasets: [{
-              label: 'Envíos del día',
-              data: enviosDataArray(appData.envios),
-              backgroundColor: CHART_COLORS,
-              borderRadius: 6
-          }]
+// Vista que contiene una fecha, con la agrupación dada
+function vistaPara(agrupar, iso) {
+  if (agrupar === 'day')   return { agrupar, ref: `${iso.slice(0, 7)}-01` };
+  if (agrupar === 'month') return { agrupar, ref: `${iso.slice(0, 4)}-01-01` };
+  return { agrupar, ref: iso };
+}
+
+function vistaIncluye(v, iso) {
+  const { desde, hasta } = rangoHistorial(v);
+  return (!desde || iso >= desde) && (!hasta || iso <= hasta);
+}
+
+// Vista anterior / siguiente (día → mes a mes; mes → año a año)
+function vistaVecina(v, paso) {
+  const [y, m] = v.ref.split('-').map(Number);
+  if (v.agrupar === 'day') return { ...v, ref: diaLocal(new Date(y, m - 1 + paso, 1)) };
+  return { ...v, ref: `${y + paso}-01-01` };
+}
+
+// Columna que corresponde a la fecha elegida en el dashboard (se resalta en el eje)
+function claveSeleccionada() {
+  const f = document.getElementById('dashboard-date')?.value;
+  if (!f) return null;
+  if (histVista.agrupar === 'day') return f;
+  if (histVista.agrupar === 'month') return `${f.slice(0, 7)}-01`;
+  return `${f.slice(0, 4)}-01-01`;
+}
+
+// Columnas del gráfico: todos los días del mes, los 12 meses o los años con datos
+function bucketsHistorial(v, filas) {
+  const [y, m] = v.ref.split('-').map(Number);
+  if (v.agrupar === 'day') {
+    return Array.from({ length: new Date(y, m, 0).getDate() }, (_, i) => {
+      const clave = `${y}-${pad2(m)}-${pad2(i + 1)}`;
+      const titulo = fechaDe(clave).toLocaleDateString('es-AR', { weekday: 'long', day: 'numeric', month: 'long' });
+      return { clave, label: String(i + 1), titulo: capitalizar(titulo) };
+    });
+  }
+  if (v.agrupar === 'month') {
+    return MESES.map((mes, i) => ({
+      clave: `${y}-${pad2(i + 1)}-01`,
+      label: capitalizar(mes.slice(0, 3)),
+      titulo: `${capitalizar(mes)} ${y}`
+    }));
+  }
+  const anioActual = new Date().getFullYear();
+  const primero = filas.length ? Number(filas[0].periodo.slice(0, 4)) : anioActual;
+  return Array.from({ length: anioActual - primero + 1 }, (_, i) => {
+    const anio = primero + i;
+    return { clave: `${anio}-01-01`, label: String(anio), titulo: String(anio) };
+  });
+}
+
+// El segmento visible más alto de cada columna lleva las puntas redondeadas
+function esTopeDeLaPila(ctx) {
+  const { chart, dataIndex, datasetIndex } = ctx;
+  for (let j = chart.data.datasets.length - 1; j >= 0; j--) {
+    if (!chart.isDatasetVisible(j)) continue;
+    if (chart.data.datasets[j].data[dataIndex] > 0) return j === datasetIndex;
+  }
+  return false;
+}
+
+// Columna bajo el puntero (toda la columna es zona de click, no solo la barra)
+function bucketEnEvento(evt, chart) {
+  const idx = chart.getElementsAtEventForMode(evt, 'index', { intersect: false }, false)[0]?.index;
+  return histBuckets[idx] || null;
+}
+
+function initHistorial() {
+  const sinAnimacion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const esSeleccionada = ctx => histBuckets[ctx.index]?.clave === claveSeleccionada();
+
+  myChartHistorial = new Chart(document.getElementById('historialChart').getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels: [],
+      datasets: CANALES.map(c => ({
+        label: c.label,
+        data: [],
+        backgroundColor: c.color,
+        hoverBackgroundColor: c.color + 'CC',
+        // 2px de fondo entre segmentos apilados (separan sin dibujar bordes de color)
+        borderColor: '#FFFFFF',
+        borderWidth: { top: 2, right: 0, bottom: 0, left: 0 },
+        borderRadius: ctx => (esTopeDeLaPila(ctx) ? { topLeft: 4, topRight: 4 } : 0),
+        maxBarThickness: 24,
+        categoryPercentage: 0.8,
+        barPercentage: 0.9
+      }))
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: sinAnimacion ? false : { duration: 300 },
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: {
+          position: 'top',
+          align: 'start',
+          labels: {
+            usePointStyle: true,
+            pointStyle: 'rectRounded',
+            boxWidth: 10,
+            boxHeight: 10,
+            padding: 14,
+            color: '#6B6B6B',
+            font: { size: 12 }
+          },
+          onHover: e => { e.native.target.style.cursor = 'pointer'; },
+          onLeave: e => { e.native.target.style.cursor = 'default'; }
+        },
+        tooltip: {
+          backgroundColor: '#0A0A0A',
+          padding: 10,
+          boxPadding: 6,
+          usePointStyle: true,
+          titleFont: { weight: '600' },
+          footerFont: { weight: '600' },
+          itemSort: (a, b) => b.datasetIndex - a.datasetIndex, // mismo orden que la pila
+          filter: item => item.parsed.y > 0,
+          callbacks: {
+            // Sin envíos en esa columna: sin tooltip (título y pie vacíos no se dibujan)
+            title: items => (items.length ? histBuckets[items[0].dataIndex]?.titulo || '' : ''),
+            label: item => ` ${fmtNum(item.parsed.y)}  ${item.dataset.label}`,
+            labelPointStyle: () => ({ pointStyle: 'line', rotation: 0 }),
+            labelColor: item => ({
+              borderColor: item.dataset.backgroundColor,
+              backgroundColor: item.dataset.backgroundColor,
+              borderWidth: 3
+            }),
+            footer: items => (items.length ? `Total: ${fmtNum(items.reduce((a, i) => a + i.parsed.y, 0))}` : '')
+          }
+        }
       },
-      options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: { legend: { display: false } },
-          scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+      scales: {
+        x: {
+          stacked: true,
+          grid: { display: false },
+          border: { color: '#E8E8EC' },
+          ticks: {
+            maxRotation: 0,
+            autoSkipPadding: 6,
+            color: ctx => (esSeleccionada(ctx) ? '#0A0A0A' : '#9C9C9C'),
+            font: ctx => ({ weight: esSeleccionada(ctx) ? '700' : '400' })
+          }
+        },
+        y: {
+          stacked: true,
+          beginAtZero: true,
+          border: { display: false },
+          grid: { color: '#F0F0F2' },
+          ticks: {
+            precision: 0,
+            maxTicksLimit: 6,
+            callback: v => (v >= 10000 ? Number(v).toLocaleString('es-AR', { notation: 'compact' }) : fmtNum(v))
+          }
+        }
+      },
+      // Tocar una columna: día → abre ese día en el dashboard; mes → sus días; año → sus meses
+      onClick: (evt, _els, chart) => {
+        const b = bucketEnEvento(evt, chart);
+        if (!b) return;
+        if (histVista.agrupar === 'day') {
+          const input = document.getElementById('dashboard-date');
+          if (b.clave > diaLocal(new Date()) || !input || input.value === b.clave) return;
+          input.value = b.clave;
+          chart.update('none'); // resalta el día ya, sin esperar el conteo de Drive
+          input.dispatchEvent(new Event('change'));
+        } else {
+          histVista = vistaPara(histVista.agrupar === 'year' ? 'month' : 'day', b.clave);
+          cargarHistorial();
+        }
+      },
+      onHover: (evt, _els, chart) => {
+        const b = bucketEnEvento(evt, chart);
+        const clickeable = b && !(histVista.agrupar === 'day' && b.clave > diaLocal(new Date()));
+        evt.native.target.style.cursor = clickeable ? 'pointer' : 'default';
       }
+    }
   });
 
-  let ctxErrores = document.getElementById('errorChart').getContext('2d');
-  myChartErrores = new Chart(ctxErrores, {
-      type: 'bar',
-      data: {
-          labels: ['8am', '9am', '10am', '11am', '12pm', '1pm'],
-          datasets: [{
-              label: 'Errores Informados',
-              data: historialErrores,
-              backgroundColor: 'rgba(239, 68, 68, 0.8)',
-              borderRadius: 6
-          }]
-      },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+  document.querySelectorAll('.segmented-btn[data-agrupar]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.agrupar === histVista.agrupar) return;
+      const fecha = document.getElementById('dashboard-date')?.value || diaLocal(new Date());
+      histVista = vistaPara(btn.dataset.agrupar, fecha);
+      cargarHistorial();
+    });
+  });
+  document.getElementById('hist-anterior').addEventListener('click', () => {
+    histVista = vistaVecina(histVista, -1);
+    cargarHistorial();
+  });
+  document.getElementById('hist-siguiente').addEventListener('click', () => {
+    histVista = vistaVecina(histVista, 1);
+    cargarHistorial();
   });
 
-  // Gráfico de movimientos removido
+  getPrimeraFechaEnvios()
+    .then(f => { histPrimeraFecha = f; actualizarNavHistorial(); })
+    .catch(() => {});
+}
+
+// Se llama después de cada carga del dashboard. Si cambió la fecha elegida, el gráfico
+// salta al período que la contiene; si no, se refresca sin animación cuando la incluye
+// (su conteo se acaba de guardar). Así el refresco periódico no le cambia el período a
+// quien está mirando otro mes.
+function seguirFechaEnHistorial() {
+  if (!myChartHistorial) return;
+  const fecha = document.getElementById('dashboard-date')?.value || diaLocal(new Date());
+  if (fecha !== histFechaSeguida) {
+    histFechaSeguida = fecha;
+    const v = vistaPara(histVista.agrupar, fecha);
+    if (!histVista.ref || (histVista.agrupar !== 'year' && v.ref !== histVista.ref)) {
+      histVista = v;
+      cargarHistorial();
+      return;
+    }
+  }
+  if (vistaIncluye(histVista, fecha)) cargarHistorial({ silencioso: true });
+}
+
+async function cargarHistorial({ silencioso = false } = {}) {
+  if (!myChartHistorial || !histVista.ref) return;
+  const pedido = ++histPedido;
+  const v = { ...histVista };
+  const { desde, hasta } = rangoHistorial(v);
+  const box = document.getElementById('hist-chart-box');
+  actualizarNavHistorial();
+  if (!silencioso) box.classList.add('cargando');
+  try {
+    const [filas, mejor] = await Promise.all([
+      getEnviosResumen(v.agrupar, desde, hasta),
+      getMejorDiaEnvios(desde, hasta)
+    ]);
+    if (pedido !== histPedido) return; // ya se pidió otro período
+    renderHistorial(v, filas, mejor, silencioso);
+  } catch (err) {
+    if (pedido !== histPedido) return;
+    console.error('Error cargando pedidos por día:', err);
+    if (!silencioso) showToast('⚠️ No se pudo cargar el historial de pedidos: ' + err.message, 'error');
+  } finally {
+    if (pedido === histPedido) box.classList.remove('cargando');
+  }
+}
+
+function actualizarNavHistorial() {
+  const v = histVista;
+  if (!v.ref) return;
+  const [y, m] = v.ref.split('-').map(Number);
+  document.getElementById('hist-periodo').textContent =
+    v.agrupar === 'day' ? `${capitalizar(MESES[m - 1])} ${y}`
+      : v.agrupar === 'month' ? String(y) : 'Todos los años';
+
+  document.querySelectorAll('.segmented-btn[data-agrupar]').forEach(btn => {
+    const activo = btn.dataset.agrupar === v.agrupar;
+    btn.classList.toggle('active', activo);
+    btn.setAttribute('aria-pressed', String(activo));
+  });
+
+  const anterior = document.getElementById('hist-anterior');
+  const siguiente = document.getElementById('hist-siguiente');
+  const enAnios = v.agrupar === 'year';
+  anterior.classList.toggle('hidden', enAnios);
+  siguiente.classList.toggle('hidden', enAnios);
+  if (enAnios) return;
+  anterior.disabled = !!histPrimeraFecha && rangoHistorial(vistaVecina(v, -1)).hasta < histPrimeraFecha;
+  siguiente.disabled = rangoHistorial(vistaVecina(v, 1)).desde > diaLocal(new Date());
+}
+
+function renderHistorial(v, filas, mejor, silencioso) {
+  const porClave = new Map(filas.map(f => [f.periodo, f]));
+  histBuckets = bucketsHistorial(v, filas);
+
+  const chart = myChartHistorial;
+  chart.data.labels = histBuckets.map(b => b.label);
+  CANALES.forEach((c, i) => {
+    // Sin fila = ese día/mes no tiene conteo guardado: sin barra (no es lo mismo que 0)
+    chart.data.datasets[i].data = histBuckets.map(b => {
+      const f = porClave.get(b.clave);
+      return f ? Number(f[c.key]) : null;
+    });
+  });
+  chart.update(silencioso ? 'none' : undefined);
+
+  const total = filas.reduce((a, f) => a + Number(f.total), 0);
+  const dias = filas.reduce((a, f) => a + Number(f.dias), 0);
+  document.getElementById('hist-total').textContent = fmtNum(total);
+  document.getElementById('hist-promedio').textContent = dias ? fmtNum(Math.round(total / dias)) : '—';
+  document.getElementById('hist-promedio-nota').textContent =
+    dias ? `${fmtNum(dias)} ${dias === 1 ? 'día' : 'días'} con envíos` : '';
+  document.getElementById('hist-mejor').textContent = mejor ? fmtNum(mejor.total) : '—';
+  document.getElementById('hist-mejor-fecha').textContent = mejor
+    ? capitalizar(fechaDe(mejor.fecha).toLocaleDateString('es-AR',
+      { weekday: 'short', day: 'numeric', month: 'short', ...(v.agrupar === 'day' ? {} : { year: 'numeric' }) }))
+    : '';
+  document.getElementById('hist-vacio').classList.toggle('hidden', filas.length > 0);
+
+  renderTablaHistorial(v, porClave);
+}
+
+// La misma información que el gráfico, en tabla (se lee sin depender del color)
+function renderTablaHistorial(v, porClave) {
+  const columna = { day: 'Día', month: 'Mes', year: 'Año' }[v.agrupar];
+  document.getElementById('hist-tabla-head').innerHTML = `<tr><th>${columna}</th>${
+    CANALES.map(c => `<th class="num">${c.label}</th>`).join('')}<th class="num">Total</th></tr>`;
+
+  const filas = histBuckets.filter(b => porClave.has(b.clave)).map(b => {
+    const f = porClave.get(b.clave);
+    return `<tr><td>${escaparHtml(b.titulo)}</td>${
+      CANALES.map(c => `<td class="num">${fmtNum(f[c.key])}</td>`).join('')}<td class="num total">${fmtNum(f.total)}</td></tr>`;
+  });
+  document.getElementById('hist-tabla-body').innerHTML = filas.length
+    ? filas.join('')
+    : `<tr><td colspan="${CANALES.length + 2}">No hay pedidos guardados para este período.</td></tr>`;
+}
+
+// Vuelve a contar en Drive los últimos días que no tienen conteo guardado o que se
+// contaron mientras el día seguía abierto (pudieron subirse etiquetas después).
+// Corre una vez al abrir el dashboard, de a un día, en segundo plano.
+async function completarHistorialReciente() {
+  const hoy = diaLocal(new Date());
+  const desde = sumarDias(hoy, -HIST_DIAS_A_COMPLETAR);
+  const ayer = sumarDias(hoy, -1);
+  let guardadas;
+  try {
+    guardadas = await getConteosGuardados(desde, ayer);
+  } catch (err) {
+    console.warn('Historial de pedidos: no se pudo revisar qué días faltan:', err.message);
+    return;
+  }
+  const contadoEn = new Map(guardadas.map(g => [g.fecha, g.actualizado_en]));
+  const pendientes = [];
+  for (let d = desde; d <= ayer; d = sumarDias(d, 1)) {
+    const cuando = contadoEn.get(d);
+    if (!cuando || new Date(cuando) < fechaDe(sumarDias(d, 1))) pendientes.push(d);
+  }
+
+  let cambios = false;
+  for (const d of pendientes) {
+    try {
+      const r = await contarEnviosDrive(d);
+      if (r.guardado !== true) break; // la función no guarda (versión vieja o error): no insistir
+      cambios = true;
+    } catch (err) {
+      console.warn(`Historial de pedidos: no se pudo contar ${d}:`, err.message);
+      break;
+    }
+  }
+  if (cambios) {
+    if (!histPrimeraFecha || pendientes[0] < histPrimeraFecha) histPrimeraFecha = pendientes[0];
+    cargarHistorial({ silencioso: true });
+  }
 }
 
 function updateDashboardUI(data) {
@@ -379,13 +705,8 @@ function updateDashboardUI(data) {
   anim('kpi-otros-total',     otrosTotal);
   anim('kpi-total-general',   logisticaTotal + otrosTotal);
 
-  // Gráfico comparativo por categoría del día
-  myChartEnvios.data.datasets[0].data = enviosDataArray(e);
-  myChartEnvios.update();
-
-  myChartErrores.data.datasets[0].data = [...historialErrores];
-  myChartErrores.data.datasets[0].data[5] = data.errores.informados;
-  myChartErrores.update();
+  // Pedidos por día: sigue la fecha elegida (el conteo de esa fecha se acaba de guardar)
+  seguirFechaEnHistorial();
 
   if (data.driveError) {
     console.warn('Conteo Drive no disponible:', data.driveError);
@@ -1859,12 +2180,12 @@ setInterval(() => {
 }, 1000);
 
 async function initDashboard() {
-  initCharts();
+  initHistorial();
   
   const dateInput = document.getElementById('dashboard-date');
   if (dateInput) {
     if (!dateInput.value) {
-      dateInput.value = new Date().toISOString().slice(0, 10);
+      dateInput.value = diaLocal(new Date()); // hoy en hora local (toISOString da el día UTC)
     }
     
     dateInput.addEventListener('change', async (e) => {
@@ -1879,6 +2200,9 @@ async function initDashboard() {
     console.log('Carga inicial Dashboard:', res);
     if (res.success) updateDashboardUI(res.data);
   }
+
+  // En segundo plano: guarda el conteo de los últimos días que falten en el historial
+  completarHistorialReciente();
   
   // Polling del dashboard: cada 15 segundos si la ventana está activa, 60 si está en segundo plano
   let pollingInterval = setInterval(refreshDashboard, 15000);

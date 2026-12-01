@@ -9,7 +9,7 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css?v=5">
+  <link rel="stylesheet" href="style.css?v=6">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -103,7 +103,14 @@
             <h3 style="margin: 0 0 4px;">Total de Envíos del Día</h3>
             <p class="kpi-desc" style="margin: 0;">Contado en vivo desde Google Drive según la fecha seleccionada</p>
           </div>
-          <div class="kpi-value" id="kpi-total-general" style="font-size: 42px; line-height: 1; color: var(--color-cta, #F97316);">...</div>
+          <div class="total-row-cifras">
+            <!-- Errores del día (de la jornada de Supabase, extraídos de hojas de error) -->
+            <div class="errores-dia" title="Extraído de hojas de error">
+              <span class="errores-dia-label">Errores informados</span>
+              <span class="errores-dia-valor" id="kpi-errores">...</span>
+            </div>
+            <div class="kpi-value" id="kpi-total-general" style="font-size: 42px; line-height: 1; color: var(--color-cta, #F97316);">...</div>
+          </div>
         </div>
       </section>
 
@@ -155,30 +162,66 @@
         </div>
       </section>
 
-      <div class="split-layout">
-        <!-- Comparativa por categoría del día seleccionado -->
-        <section class="nivel-urgencia" id="nivel-b">
-          <h3>Comparativa del Día</h3>
-          <div class="chart-container">
-            <canvas id="enviosChart"></canvas>
+      <!-- Pedidos por día: historial de la tabla envios_diarios (la llena la Edge Function
+           conteo-envios-drive cada vez que cuenta una fecha). Lo arma app.js (cargarHistorial). -->
+      <section class="nivel-urgencia" id="sec-historial">
+        <div class="section-head">
+          <div>
+            <h3 style="margin: 0 0 4px;">Pedidos por día</h3>
+            <p class="kpi-desc" style="margin: 0;">Por canal. Tocá una barra para ver ese día, mes o año.</p>
           </div>
-        </section>
+          <div class="hist-controles">
+            <div class="segmented" role="group" aria-label="Agrupar pedidos por">
+              <button type="button" class="segmented-btn active" data-agrupar="day" aria-pressed="true">Día</button>
+              <button type="button" class="segmented-btn" data-agrupar="month" aria-pressed="false">Mes</button>
+              <button type="button" class="segmented-btn" data-agrupar="year" aria-pressed="false">Año</button>
+            </div>
+            <div class="periodo-nav" id="hist-periodo-nav">
+              <button type="button" class="btn-icono" id="hist-anterior" aria-label="Período anterior">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
+              </button>
+              <span class="periodo-label" id="hist-periodo" aria-live="polite">...</span>
+              <button type="button" class="btn-icono" id="hist-siguiente" aria-label="Período siguiente">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                  stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6" /></svg>
+              </button>
+            </div>
+          </div>
+        </div>
 
-        <!-- Control de Calidad -->
-        <section class="nivel-urgencia" id="nivel-c">
-          <h3>Control de Calidad</h3>
-          <div class="kpi-grid small" style="grid-template-columns: 1fr;">
-            <div class="kpi-card danger">
-              <h4>Errores Informados</h4>
-              <div class="kpi-value warning-text" id="kpi-errores">...</div>
-              <p class="kpi-desc">Extraído de hojas de error</p>
-            </div>
-            <div class="chart-container" style="height: 150px; margin-top: var(--space-4);">
-              <canvas id="errorChart"></canvas>
-            </div>
+        <div class="hist-resumen">
+          <div class="hist-stat">
+            <span class="hist-stat-label">Total del período</span>
+            <span class="hist-stat-valor" id="hist-total">...</span>
           </div>
-        </section>
-      </div>
+          <div class="hist-stat">
+            <span class="hist-stat-label">Promedio por día</span>
+            <span class="hist-stat-valor" id="hist-promedio">...</span>
+            <span class="hist-stat-nota" id="hist-promedio-nota"></span>
+          </div>
+          <div class="hist-stat">
+            <span class="hist-stat-label">Mejor día</span>
+            <span class="hist-stat-valor" id="hist-mejor">...</span>
+            <span class="hist-stat-nota" id="hist-mejor-fecha"></span>
+          </div>
+        </div>
+
+        <div class="chart-container hist-chart" id="hist-chart-box">
+          <canvas id="historialChart" role="img" aria-label="Gráfico de pedidos por canal en el período elegido"></canvas>
+          <p class="hist-vacio hidden" id="hist-vacio">No hay pedidos guardados para este período.</p>
+        </div>
+
+        <details class="hist-tabla">
+          <summary>Ver como tabla</summary>
+          <div class="table-container">
+            <table class="data-table">
+              <thead id="hist-tabla-head"></thead>
+              <tbody id="hist-tabla-body"></tbody>
+            </table>
+          </div>
+        </details>
+      </section>
     </div> <!-- Cierre de view-dashboard -->
 
 
@@ -595,8 +638,8 @@
   <!-- Notificaciones Toast -->
   <div id="toast-container"></div>
 
-  <script src="supabase.js?v=4"></script>
-  <script src="app.js?v=6"></script>
+  <script src="supabase.js?v=5"></script>
+  <script src="app.js?v=7"></script>
 </body>
 
 </html>
