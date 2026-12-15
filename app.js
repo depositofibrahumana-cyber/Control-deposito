@@ -2531,15 +2531,21 @@ function armarGrillaConteo(p) {
           aria-labelledby="${hayFila ? `cg-f${j} ` : ''}cg-t${i}"></td>`;
       }).join('')}
     </tr>`).join('');
-  $c('cp-grilla').innerHTML = cabecera + `<tbody>${cuerpo}</tbody>`;
-  const inputs = $c('cp-grilla').querySelectorAll('.cg-input');
+  const tabla = $c('cp-grilla');
+  tabla.innerHTML = cabecera + `<tbody>${cuerpo}</tbody>`;
+  // El CSS reparte el ancho entre los talles y calcula desde cuántos hay que deslizar de costado
+  tabla.classList.toggle('con-fila', hayFila);
+  tabla.style.setProperty('--cg-talles', talles.length);
+  const inputs = tabla.querySelectorAll('.cg-input');
   inputs[inputs.length - 1]?.setAttribute('enterkeyhint', 'done');
 
   $c('cp-nombre').textContent = p.producto;
   const telas = unirSinRepetir(p.variantes.map(v => v.tela));
-  const sinCorte = t => t.replace(/ /g, '\u00a0'); // que "Sector: Pasillo 1" no quede partido en dos líneas
-  $c('cp-detalle').textContent = [p.codigo && sinCorte(`Código ${p.codigo}`), telas.join(', '), sinCorte(`Sector: ${conteo.sector}`)]
-    .filter(Boolean).join(' · ');
+  // Código (y telas) en un renglón y el sector en otro: en el celular no queda un "·" colgando
+  const sector = document.createElement('span');
+  sector.className = 'cp-sector';
+  sector.textContent = `Sector: ${conteo.sector}`;
+  $c('cp-detalle').replaceChildren([p.codigo && `Código ${p.codigo}`, telas.join(', ')].filter(Boolean).join(' · '), sector);
 
   // Lo mismo contado en otros sectores (al subir a MTR se suma todo)
   const ids = new Set(p.variantes.map(v => v.mtr_id));

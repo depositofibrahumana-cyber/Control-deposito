@@ -2213,9 +2213,12 @@ select[aria-invalid="true"]:focus {
   color: var(--text-secondary);
 }
 
+.conteo-producto-meta .cp-sector { display: block; }
+
 .conteo-ayuda-grilla { display: block; margin: 0 0 var(--space-3); }
 
-/* La grilla se scrollea de costado si hay muchos talles; la columna del color queda fija */
+/* La grilla ocupa todo el ancho y reparte los talles en partes iguales. Si son tantos que no
+   entran (--cg-talles × --cg-talle-min), se desliza de costado y la columna del color queda fija */
 .conteo-grilla-wrap {
   overflow-x: auto;
   background: var(--surface);
@@ -2224,9 +2227,16 @@ select[aria-invalid="true"]:focus {
 }
 
 .conteo-grilla {
+  --cg-fila: 0px;         /* ancho de la columna del color (0 si el artículo no tiene colores) */
+  --cg-talle-min: 64px;   /* ancho mínimo de cada talle */
   border-collapse: collapse;
-  min-width: 100%;
+  table-layout: fixed;
+  width: 100%;
+  min-width: calc(var(--cg-fila) + var(--cg-talles, 1) * var(--cg-talle-min));
 }
+
+.conteo-grilla.con-fila { --cg-fila: 160px; }
+.conteo-grilla.con-fila thead th:first-child { width: var(--cg-fila); }
 
 .conteo-grilla th,
 .conteo-grilla td {
@@ -2255,8 +2265,6 @@ select[aria-invalid="true"]:focus {
   text-align: left;
   font-size: var(--text-small);
   font-weight: 600;
-  min-width: 90px;
-  max-width: 160px;
   overflow-wrap: break-word;
   hyphens: auto; /* "Estam-pado", no "Estampad/o" (la página está en español: lang="es") */
   line-height: 1.3;
@@ -2274,7 +2282,8 @@ select[aria-invalid="true"]:focus {
   font-family: 'JetBrains Mono', monospace;
   font-size: max(1rem, 16px); /* 16px: iOS no hace zoom al tocar el casillero */
   font-weight: 600;
-  width: 64px;
+  width: 100%;
+  max-width: 72px;
   min-height: 44px;
   padding: var(--space-1);
   text-align: center;
@@ -2456,17 +2465,38 @@ html:has(#conteo-producto:not(.hidden)),
   }
   .conteo-producto-acciones .btn-primary { flex: 1 1 auto; }
 
-  /* Grilla más compacta: entran el color y 4 talles (S M L XL) sin deslizar de costado */
+  /* Grilla más compacta: en un celular de 360 px entran el color y hasta 5 talles sin deslizar */
+  .conteo-grilla { --cg-talle-min: 40px; }
+  .conteo-grilla.con-fila { --cg-fila: clamp(76px, 24vw, 120px); }
   .conteo-grilla th,
-  .conteo-grilla td { padding: var(--space-1); }
+  .conteo-grilla td { padding: var(--space-1) 2px; }
   .conteo-grilla tbody th {
-    min-width: 72px;
-    max-width: 96px;
     font-size: var(--text-caption);
     padding-left: var(--space-2);
   }
-  .conteo-grilla input { width: 46px; }
+  .conteo-grilla input { padding-inline: 2px; }
 
   .cr-meta { grid-column: 2 / -1; text-align: left; }
   .conteo-resultado { grid-template-columns: auto minmax(0, 1fr); row-gap: 0; }
+}
+
+/* Celular: menos relleno alrededor de la grilla (cada píxel de ancho es para los talles) y la barra
+   de Guardar en un solo renglón, así queda más grilla a la vista con el teclado abierto.
+   "Cancelar" se oculta: hace lo mismo que "Cerrar", arriba. */
+@media (max-width: 480px) {
+  #conteo-contar { padding: var(--space-3); }
+  .conteo-producto { padding: var(--space-2); }
+  .conteo-producto-acciones {
+    flex-wrap: nowrap;
+    margin: var(--space-3) calc(var(--space-2) * -1) calc(var(--space-2) * -1);
+    padding: var(--space-2) var(--space-3);
+  }
+  .conteo-producto-total { flex: 1 1 0; min-width: 0; line-height: 1.3; }
+  .conteo-producto-acciones .btn-primary { flex: 0 0 auto; }
+  #cp-cancelar { display: none; }
+}
+
+/* En pantallas táctiles el teclado muestra su propio botón "Siguiente": no hace falta explicar el Enter */
+@media (pointer: coarse) {
+  .solo-teclado { display: none; }
 }
