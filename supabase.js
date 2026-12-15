@@ -445,3 +445,44 @@ async function marcarConteosSubidos(inventarioId, mtrIds, hasta) {
     body: JSON.stringify({ p_inventario: inventarioId, p_mtr_ids: mtrIds, p_hasta: hasta })
   });
 }
+
+// ─────────────────────────────────────────────
+// API DE MTR (Edge Function mtr-stock)
+// ─────────────────────────────────────────────
+// El token de MTR vive en Supabase y nunca llega al navegador. Si algo falla tira un Error con
+// .codigo: el de MTR (invalid, insufficient_scope, ajuste_stock_apagado…) o el de la función
+// (sin_token, sin_permiso, sin_funcion = la función todavía no está instalada).
+async function llamarMTR(accion, datos = {}) {
+  const token = currentSession ? currentSession.access_token : SUPABASE_ANON;
+  let res;
+  try {
+    res = await fetch(`${SUPABASE_URL}/functions/v1/mtr-stock`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'apikey': SUPABASE_ANON, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accion, ...datos })
+    });
+  } catch (err) {
+    // Si la función no existe, Supabase rechaza la consulta previa del navegador (CORS) y parece un
+    // corte de red. Un GET simple (sin consulta previa) dice si es eso: responde 404.
+    const sonda = await fetch(`${SUPABASE_URL}/functions/v1/mtr-stock`).catch(() => null);
+    if (sonda?.status === 404) {
+      throw Object.assign(new Error('La conexión con MTR todavía no está instalada en Supabase (función mtr-stock).'), { codigo: 'sin_funcion' });
+    }
+    throw Object.assign(new Error('No se pudo conectar con el servidor. Revisá la conexión a internet.'), { codigo: 'sin_conexion' });
+  }
+  let data = null;
+  try { data = await res.json(); } catch (err) { /* respuesta vacía o que no es JSON */ }
+  if (res.status === 404 && !data?.ok && (data?.code === 'NOT_FOUND' || !data?.error)) {
+    throw Object.assign(new Error('La conexión con MTR todavía no está instalada en Supabase (función mtr-stock).'), { codigo: 'sin_funcion' });
+  }
+  if (!res.ok || data?.ok === false) {
+    throw Object.assign(new Error(data?.message || data?.msg || `Error ${res.status} en la conexión con MTR`),
+      { codigo: data?.error || `http_${res.status}` });
+  }
+  return data;
+}
+
+// Lo que la web ya subió a MTR por la API en este inventario (para no contar esos ajustes como ventas)
+async function getAjustesMTR(inventarioId) {
+  return sbFetchTodo(`inventario_ajustes_mtr?inventario_id=eq.${inventarioId}&select=mtr_id,movimiento_id,estado,creado_en&order=id.asc`);
+}

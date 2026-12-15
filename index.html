@@ -9,7 +9,7 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="style.css?v=9">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -383,6 +383,8 @@
           <div class="conteo-acciones hidden" id="conteo-acciones">
             <button type="button" class="btn-secondary" id="conteo-btn-planilla">Actualizar planilla</button>
             <button type="button" class="btn-primary" id="conteo-btn-excel">Generar Excel para MTR</button>
+            <!-- Solo admin: sube directo por la API de MTR (Edge Function mtr-stock) -->
+            <button type="button" class="btn-primary hidden" id="conteo-btn-mtr">Subir a MTR</button>
           </div>
         </div>
 
@@ -869,11 +871,84 @@
     </div>
   </div>
 
+  <!-- Modal: Subir lo contado directo a MTR por su API (Edge Function mtr-stock) -->
+  <div id="conteoMtrModal" class="modal" role="dialog" aria-labelledby="conteoMtrTitle" aria-modal="true">
+    <div class="modal-content conteo-excel-modal">
+      <span class="close" onclick="closeModal('conteoMtrModal')" role="button" aria-label="Cerrar modal">&times;</span>
+      <h2 id="conteoMtrTitle">Subir a MTR</h2>
+
+      <div class="upload-status" id="cm-cargando" role="status">
+        <div class="loader"></div>
+        <span id="cm-cargando-texto">Conectando con MTR…</span>
+      </div>
+
+      <!-- Avisos que cortan el paso: falta configurar, nada para subir, resultado final -->
+      <div id="cm-mensaje" class="cm-mensaje hidden" role="status"></div>
+
+      <div id="cm-revision" class="hidden">
+        <p class="cx-deposito">Todavía no se grabó nada: MTR probó el ajuste y esto es lo que va a quedar.</p>
+        <div class="cm-opciones">
+          <div class="form-group">
+            <label for="cm-deposito">Depósito de MTR</label>
+            <select id="cm-deposito"></select>
+          </div>
+          <label class="cm-check">
+            <input type="checkbox" id="cm-descontar" checked>
+            <span>Descontar lo que se movió en MTR después de contar (ventas, entregas).
+              <small>Si contaste 10 y después se entregaron 2, queda 8.</small></span>
+          </label>
+        </div>
+        <div class="kpi-grid kpi-grid--auto">
+          <div class="kpi-card info">
+            <h4>Artículos que cambian</h4>
+            <div class="kpi-value" id="cm-cambian">–</div>
+            <p class="kpi-desc" id="cm-cambian-desc">En MTR</p>
+          </div>
+          <div class="kpi-card success">
+            <h4>Contado</h4>
+            <div class="kpi-value" id="cm-contado">–</div>
+            <p class="kpi-desc" id="cm-contado-desc">Unidades</p>
+          </div>
+          <div class="kpi-card warning">
+            <h4>Diferencia</h4>
+            <div class="kpi-value" id="cm-diferencia">–</div>
+            <p class="kpi-desc">Lo que queda menos lo que tiene MTR</p>
+          </div>
+        </div>
+        <div id="cm-avisos" class="cx-avisos"></div>
+        <div class="table-container cx-tabla">
+          <table class="data-table table-cards">
+            <thead>
+              <tr>
+                <th>Artículo</th>
+                <th>Contado</th>
+                <th>Movido después</th>
+                <th>MTR ahora</th>
+                <th>Queda</th>
+              </tr>
+            </thead>
+            <tbody id="cm-cambios"></tbody>
+          </table>
+        </div>
+        <p class="metricas-nota">Primero lo que no se puede subir, después la diferencia más grande. Si algo no cierra,
+          recontalo antes de aplicar.</p>
+        <label class="cm-check hidden" id="cm-tiendas-fila">
+          <input type="checkbox" id="cm-confirmar-tiendas">
+          <span>Confirmo las subidas grandes de stock en las tiendas conectadas a MTR.</span>
+        </label>
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" id="cm-cancelar">Cancelar</button>
+          <button type="button" class="btn-primary" id="cm-aplicar">Aplicar en MTR</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Notificaciones Toast -->
   <div id="toast-container" aria-live="polite"></div>
 
-  <script src="supabase.js?v=6"></script>
-  <script src="app.js?v=9"></script>
+  <script src="supabase.js?v=8"></script>
+  <script src="app.js?v=11"></script>
 </body>
 
 </html>

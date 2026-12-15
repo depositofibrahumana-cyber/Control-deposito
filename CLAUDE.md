@@ -49,7 +49,8 @@ Control-deposito/
 │  └─ control-deposito/MASTER.md   # Paleta, tipografías, specs de componentes
 ├─ supabase/functions/
 │  ├─ conteo-envios-drive/  # Cuenta envíos del día desde Drive  (index.ts + DEPLOY.md)
-│  └─ andreani-listado/     # Genera el Excel de Andreani del día (index.ts + DEPLOY.md)
+│  ├─ andreani-listado/     # Genera el Excel de Andreani del día (index.ts + DEPLOY.md)
+│  └─ mtr-stock/            # Puente con la API de MTR para el conteo (index.ts + DEPLOY.md)
 ├─ inspect_db.js / inspect_drive.js   # Scripts sueltos de inspección (dev, no parte de la app)
 └─ .claude/launch.json     # Target "static" para levantar el sitio
 ```
@@ -77,6 +78,7 @@ si hay sesión, el `access_token` del usuario.
 | `inventarios` | Inventarios por sector (vista Conteo). Uno solo abierto a la vez; lo termina el admin. |
 | `inventario_articulos` | Catálogo de MTR copiado de su planilla (clave: ID de MTR, V…/P…). |
 | `inventario_conteos` | Lo contado: artículo + sector + cantidad, con estado de subida a MTR. |
+| `inventario_ajustes_mtr` | Cada ajuste que la web mandó a MTR por la API (lo escribe `mtr-stock`). |
 
 > Los **envíos** del día NO salen de una tabla: se cuentan en vivo desde Drive (Edge Function), que
 > además guarda cada conteo en `envios_diarios` para el historial. Lo que sí vive en `jornadas`
@@ -100,6 +102,7 @@ Al borrar una cuenta se conserva el historial: `audit_logs.user_id` no tiene FK 
 | `conteo-envios-drive` | Cuenta los envíos de una fecha leyendo las carpetas de Drive y guarda el conteo en `envios_diarios`. Alimenta el dashboard. |
 | `andreani-listado` | Lee los PDF de `Andreani/DD-MM`, parsea destinatario + tracking y arma el Excel. |
 | `manage-users` | Alta/baja/edición de usuarios (usada por el panel de admin). |
+| `mtr-stock` | Puente con la API pública de MTR (catálogo, movimientos y ajustes de stock) para «Subir a MTR» del conteo. Guarda el token de MTR como secreto (`MTR_API_TOKEN`). |
 
 **Deploy:** las Edge Functions se despliegan **a mano, una sola vez**, desde el panel web de
 Supabase (Dashboard → Edge Functions → pegar el `index.ts`). No hay deploy automático desde
@@ -159,6 +162,9 @@ Si vas a usar este proyecto como base:
 
 La `anon key` de Supabase sí es pública por diseño (la protege Row Level Security), pero conviene
 usar la de tu propio proyecto.
+
+El **token de la API de MTR** se hizo bien desde el principio: vive solo como secreto de Supabase
+(`MTR_API_TOKEN`), lo lee `mtr-stock` con `Deno.env.get` y nunca llega al navegador ni al repo.
 
 ## Convenciones
 
@@ -228,6 +234,19 @@ usar la de tu propio proyecto.
     las ventas que hubo en el medio.
   - **Límite conocido:** si un artículo está en dos sectores y se vende entre un conteo y otro, el
     total puede quedar corrido por esas unidades; la revisión del Excel marca esos artículos.
+  - **Subir a MTR por la API** (botón «Subir a MTR», solo admin; sección «Subir a MTR por la API» de
+    `app.js`, Edge Function `mtr-stock`, migración `20261215b_inventario_ajustes_mtr.sql`). Reemplaza
+    al Excel cuando está instalada; el Excel queda de respaldo y es lo que ven los que no son admin.
+    El ID de la planilla se traduce al de la API (`V1485` → `variante_id` 1485, `P880` →
+    `producto_id` 880) y se confirma con el código del artículo. **Queda** = contado + lo que se
+    movió en MTR después del último conteo del artículo (ventas y entregas restan; sin los ajustes
+    propios, que se excluyen por `movimiento_id` y por token). MTR prueba el ajuste (`dry_run`) y se
+    muestra la revisión; al aplicar se manda la **diferencia** contra lo que MTR tenía en la prueba.
+    Esto resuelve las ventas entre el conteo y la subida (el Excel las pisa). Ver
+    `supabase/functions/mtr-stock/DEPLOY.md`. API: https://app.mtrpymes.com.ar/docs/api.
+    **Pendiente (15/12/2026):** crear el token en MTR, cargarlo en Supabase, correr la migración e
+    instalar la función. Todavía no se probó contra MTR de verdad (solo con MTR simulado): en el
+    primer uso, confirmar que los IDs `V…`/`P…` de la planilla son los de la API.
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
     `permiso_stock`); terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).

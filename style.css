@@ -2452,6 +2452,60 @@ html:has(#conteo-producto:not(.hidden)),
 
 .cx-subir p { margin-bottom: var(--space-3) !important; color: var(--text-primary) !important; }
 
+/* Subir a MTR por la API */
+.cm-opciones {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) 1fr;
+  gap: var(--space-4);
+  align-items: center;
+  margin: var(--space-3) 0 var(--space-4);
+}
+
+.cm-opciones .form-group { margin: 0; }
+
+.cm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.cm-check input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.cm-check small { display: block; color: var(--text-secondary); }
+
+#cm-tiendas-fila { margin: var(--space-3) 0 0; }
+
+.cm-mensaje p { margin: var(--space-3) 0; }
+.cm-mensaje code { font-size: 0.92em; }
+
+.cm-listo {
+  padding: var(--space-3) var(--space-4);
+  background: rgba(16, 185, 129, 0.08);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: var(--radius-lg);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+
+.cm-listo strong { display: block; margin-bottom: 2px; }
+
+.cm-fila-error td { background: rgba(239, 68, 68, 0.04); }
+.cm-error-texto { color: #B91C1C; } /* rojo oscuro: contraste 4.5:1 sobre fondo claro */
+
+@media (max-width: 768px) {
+  .cm-opciones { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 768px) {
   .conteo-busqueda { grid-template-columns: 1fr; gap: var(--space-3); }
 

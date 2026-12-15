@@ -2216,6 +2216,8 @@ const conteo = {
   abierto: null,             // producto con la grilla abierta
   resultados: [],            // último resultado del buscador
   envio: null,               // Excel para MTR en preparación
+  subida: null,              // «Subir a MTR» por la API: lo revisado, listo para aplicar
+  mtr: { estado: null, catalogo: null, catalogoEn: 0, turno: 0 }, // datos de la API de MTR
   listo: false,              // ya se cargó una vez el catálogo
   eventos: false             // eventos de la vista ya conectados
 };
@@ -2366,7 +2368,16 @@ function renderResumenConteo() {
   $c('ck-articulos-desc').textContent = `De ${fmtNum(variantes)} con stock en MTR`;
   $c('ck-unidades').textContent = fmtNum(sumaCantidades(conteo.conteos));
   $c('ck-pendientes').textContent = fmtNum(pendientes);
-  $c('conteo-btn-excel').textContent = pendientes ? `Generar Excel para MTR (${fmtNum(pendientes)})` : 'Generar Excel para MTR';
+  // El admin sube directo por la API de MTR; el Excel queda de respaldo (y es lo que usan los demás)
+  const admin = !!currentProfile?.is_admin;
+  const conCantidad = texto => (pendientes ? `${texto} (${fmtNum(pendientes)})` : texto);
+  const btnMtr = $c('conteo-btn-mtr');
+  btnMtr.classList.toggle('hidden', !admin);
+  btnMtr.textContent = conCantidad('Subir a MTR');
+  const btnExcel = $c('conteo-btn-excel');
+  btnExcel.classList.toggle('btn-primary', !admin);
+  btnExcel.classList.toggle('btn-secondary', admin);
+  btnExcel.textContent = admin ? 'Excel para MTR' : conCantidad('Generar Excel para MTR');
 
   $c('conteo-sectores').innerHTML = sectores.map(s => `
     <button type="button" class="conteo-chip" data-sector="${escaparHtml(s.sector)}"
@@ -3132,6 +3143,450 @@ async function marcarSubidoMTR() {
   }
 }
 
+/* ---------- Subir a MTR por la API (Edge Function mtr-stock) ----------
+   1. Trae lo pendiente, el catálogo de MTR y los movimientos de stock desde el primer conteo.
+   2. Calcula cuánto tiene que quedar: lo contado + lo que se movió en MTR después de contar
+      (ventas y entregas restan), sin contar los ajustes que hizo esta misma web.
+   3. MTR prueba el ajuste (dry_run) y se muestra la revisión: no se graba nada todavía.
+   4. Al aplicar se manda la diferencia contra lo que MTR tenía en la prueba: si se vende algo
+      mientras se revisa, esa venta no se pisa. Después se marcan los conteos como subidos. */
+
+const MTR_VIGENCIA_CATALOGO_MS = 10 * 60 * 1000; // pasado este tiempo, el catálogo de MTR se vuelve a pedir
+const ZONA_EMPRESA = 'America/Argentina/Buenos_Aires';
+const fechaEmpresa = ms => new Date(ms).toLocaleDateString('en-CA', { timeZone: ZONA_EMPRESA }); // AAAA-MM-DD
+const codigoComparable = t => String(t ?? '').trim().toUpperCase();
+const errorConCodigo = (codigo, mensaje) => Object.assign(new Error(mensaje), { codigo });
+
+// ID de la planilla de MTR → ID de la API: V1485 → { variante_id: 1485 } · P880 → { producto_id: 880 }
+function idApiMTR(mtrId) {
+  const m = /^([VP])(\d+)$/i.exec(String(mtrId ?? '').trim());
+  if (!m) return null;
+  return m[1].toUpperCase() === 'V' ? { variante_id: Number(m[2]) } : { producto_id: Number(m[2]) };
+}
+
+function indiceCatalogoMTR(productos) {
+  const variantes = new Map();   // variante_id → variante (con su producto)
+  const sinVariantes = new Map(); // producto_id → producto sin talles
+  productos.forEach(p => {
+    (p.variantes || []).forEach(v => variantes.set(v.variante_id, { ...v, producto: p }));
+    if (!p.tiene_variantes) sinVariantes.set(p.producto_id, p);
+  });
+  return { variantes, sinVariantes };
+}
+
+// "Entrega de pedido −2 · Ajuste +1"
+const resumenMovidos = movs => {
+  const porTipo = new Map();
+  movs.forEach(m => porTipo.set(m.tipo_nombre || m.tipo, (porTipo.get(m.tipo_nombre || m.tipo) || 0) + m.cantidad));
+  return [...porTipo].filter(([, n]) => n).map(([t, n]) => `${t} ${conSigno(n)}`).join(' · ');
+};
+
+// Para cada artículo pendiente: con qué ID va a MTR y cuánto tiene que quedar.
+// movido = lo que se movió en MTR después del último conteo del artículo (se descuenta si «descontar»).
+// entreSectores = lo que se movió entre el primer y el último sector contado (el total puede estar corrido).
+function calcularSubidaMTR({ pendientes, indice, movimientos, propios, descontar }) {
+  // Los ajustes de esta web no son ventas: fuera por movimiento_id, y todo lo de su token
+  const tokensPropios = new Set(movimientos.filter(m => propios.has(m.id) && m.token_id).map(m => m.token_id));
+  const porClave = new Map();
+  movimientos.forEach(m => {
+    if (propios.has(m.id) || (m.token_id && tokensPropios.has(m.token_id))) return;
+    const clave = m.variante_id ? `v${m.variante_id}` : `p${m.producto_id}`;
+    if (!porClave.has(clave)) porClave.set(clave, []);
+    porClave.get(clave).push({ ...m, t: Date.parse(m.fecha) });
+  });
+
+  const items = [];
+  const noEncontrados = [];
+  pendientes.forEach(p => {
+    const art = conteo.porId.get(p.mtr_id);
+    const api = idApiMTR(p.mtr_id);
+    const enMtr = api?.variante_id ? indice.variantes.get(api.variante_id)
+      : api?.producto_id ? indice.sinVariantes.get(api.producto_id) : null;
+    const codigoMtr = api?.variante_id ? enMtr?.producto?.codigo : enMtr?.codigo;
+    if (!enMtr) {
+      noEncontrados.push({ ...p, art, motivo: 'no está en MTR con ese ID' });
+      return;
+    }
+    if (art?.codigo && codigoMtr && codigoComparable(art.codigo) !== codigoComparable(codigoMtr)) {
+      noEncontrados.push({ ...p, art, motivo: `en MTR ese ID es del código ${codigoMtr}` });
+      return;
+    }
+    const tiempos = p.filas.map(f => Date.parse(f.actualizado_en));
+    const tRef = Math.max(...tiempos);
+    const tPrimero = Math.min(...tiempos);
+    const movs = porClave.get(api.variante_id ? `v${api.variante_id}` : `p${api.producto_id}`) || [];
+    const despues = movs.filter(m => m.t > tRef);
+    const movido = despues.reduce((s, m) => s + m.cantidad, 0);
+    const entreSectores = p.filas.length > 1
+      ? movs.filter(m => m.t > tPrimero && m.t <= tRef).reduce((s, m) => s + m.cantidad, 0) : 0;
+    const bruto = p.total + (descontar ? movido : 0);
+    items.push({
+      ...p, art, api, etiqueta: enMtr.etiqueta || '',
+      movido, detalleMovido: resumenMovidos(despues), entreSectores,
+      queda: Math.max(0, bruto), negativo: bruto < 0
+    });
+  });
+  return { items, noEncontrados };
+}
+
+// Qué pasa con cada artículo al aplicar
+function destinoSubidaMTR(i) {
+  const estado = i.prueba?.estado;
+  if (estado === 'error' || i.diferencia === null || i.diferencia === undefined) return 'error';
+  if (estado === 'sin_cambio' || i.diferencia === 0) return 'igual';    // MTR ya tiene eso
+  if (estado === 'falta_confirmar_tiendas') return 'tiendas';           // MTR pide confirmar
+  return 'cambia';
+}
+
+const AYUDA_ERRORES_MTR = {
+  sin_funcion: 'Falta instalar en Supabase la función <code>mtr-stock</code> (pasos en <code>supabase/functions/mtr-stock/DEPLOY.md</code>).',
+  sin_token: 'Falta cargar el token de MTR en Supabase: Edge Functions → Secrets → <code>MTR_API_TOKEN</code>.',
+  sin_migracion: 'Falta correr en Supabase la migración <code>20261215b_inventario_ajustes_mtr.sql</code>.',
+  ajuste_stock_apagado: 'En MTR falta prender «Permitir ajustar stock por API» (Configuración → Para tu programador → Claves para otros sistemas).',
+  insufficient_scope: 'Al token de MTR le faltan permisos: tiene que tener productos:read, stock:read, stock_movimientos:read y stock:write.',
+  ip_not_allowed: 'El token de MTR está limitado a algunas IP: sacale esa restricción (Supabase no tiene IP fija).',
+  invalid: 'MTR no reconoce el token. Generá uno nuevo en MTR y cargalo en Supabase.',
+  expired: 'El token de MTR venció. Generá uno nuevo en MTR y cargalo en Supabase.',
+  inactive: 'El token de MTR está revocado. Generá uno nuevo en MTR y cargalo en Supabase.',
+  sin_permiso: 'Subir a MTR es solo para administradores.',
+  rate_limit: 'MTR pidió esperar un momento entre llamadas. Probá de nuevo en un minuto.'
+};
+
+function mostrarPasoMTR(paso, texto = '') {
+  $c('cm-cargando').classList.toggle('hidden', paso !== 'cargando');
+  $c('cm-mensaje').classList.toggle('hidden', paso !== 'mensaje');
+  $c('cm-revision').classList.toggle('hidden', paso !== 'revision');
+  if (paso === 'cargando') $c('cm-cargando-texto').textContent = texto;
+}
+
+function mensajeMTR(html) {
+  $c('cm-mensaje').innerHTML = html;
+  mostrarPasoMTR('mensaje');
+}
+
+// excel: ofrecer el Excel como alternativa (no después de aplicar a medias: pisaría lo que ya quedó en MTR)
+function mostrarErrorMTR(err, { titulo = 'No se pudo preparar la subida', nota = 'No cambió nada en MTR. Mientras tanto podés usar el Excel.', excel = true } = {}) {
+  const ayuda = AYUDA_ERRORES_MTR[err.codigo];
+  const repite = ['sin_funcion', 'sin_token', 'sin_permiso'].includes(err.codigo); // la ayuda ya dice lo mismo
+  mensajeMTR(`
+    <div class="cx-aviso"><strong>${escaparHtml(titulo)}</strong>
+      ${ayuda || ''}${ayuda && !repite ? '<br>' : ''}${repite ? '' : `<span class="cx-detalle">${escaparHtml(err.message)}</span>`}</div>
+    <p>${escaparHtml(nota)}</p>
+    <div class="form-actions">
+      <button type="button" class="btn-secondary" data-cm="${excel ? 'excel' : 'cerrar'}">${excel ? 'Usar el Excel' : 'Cerrar'}</button>
+      <button type="button" class="btn-primary" data-cm="reintentar">Reintentar</button>
+    </div>`);
+}
+
+async function abrirSubidaMTR() {
+  $c('cm-confirmar-tiendas').checked = false;
+  openModal('conteoMtrModal');
+  await prepararSubidaMTR();
+}
+
+function elegirDepositoMTR(depositos) {
+  const sel = $c('cm-deposito');
+  const ids = depositos.map(d => d.deposito_id);
+  const elegido = [Number(sel.value), Number(localStorage.getItem('conteo_mtr_deposito'))].find(id => ids.includes(id)) ??
+    (depositos.find(d => d.es_default) || depositos[0]).deposito_id;
+  sel.innerHTML = depositos.map(d =>
+    `<option value="${d.deposito_id}">${escaparHtml(d.nombre)}${d.es_default ? ' (principal)' : ''}</option>`).join('');
+  sel.value = String(elegido);
+  sel.disabled = depositos.length === 1;
+  return elegido;
+}
+
+async function prepararSubidaMTR() {
+  const turno = ++conteo.mtr.turno; // si se vuelve a preparar (otro depósito, etc.), la anterior se descarta
+  const vigente = () => turno === conteo.mtr.turno;
+  conteo.subida = null;
+  try {
+    mostrarPasoMTR('cargando', 'Trayendo lo último que se contó…');
+    const inv = conteo.inventario;
+    const [conteos, ajustes] = await Promise.all([
+      getConteosInventario(inv.id), // incluye lo que cargaron otros
+      getAjustesMTR(inv.id).catch(err => {
+        throw /inventario_ajustes_mtr|PGRST205|schema cache|\[404\]/i.test(err.message)
+          ? errorConCodigo('sin_migracion', err.message) : err;
+      })
+    ]);
+    if (!vigente()) return;
+    conteo.conteos = conteos;
+    renderResumenConteo();
+    renderListaSector();
+    const pendientes = articulosPendientesConteo();
+    if (!pendientes.length) {
+      mensajeMTR(`<p>No hay nada para subir: todo lo contado ya está en MTR. Cuando cuentes más artículos, volvé acá.</p>
+        <div class="form-actions"><button type="button" class="btn-primary" data-cm="cerrar">Cerrar</button></div>`);
+      return;
+    }
+
+    mostrarPasoMTR('cargando', 'Conectando con MTR…');
+    if (!conteo.mtr.estado) conteo.mtr.estado = await llamarMTR('estado');
+    if (!vigente()) return;
+    const depositos = (conteo.mtr.estado.depositos || []).filter(d => d.activo);
+    if (!depositos.length) throw errorConCodigo('sin_deposito', 'MTR no devolvió ningún depósito activo.');
+    const depositoId = elegirDepositoMTR(depositos);
+
+    if (!conteo.mtr.catalogo || Date.now() - conteo.mtr.catalogoEn > MTR_VIGENCIA_CATALOGO_MS) {
+      mostrarPasoMTR('cargando', 'Trayendo los artículos de MTR…');
+      const cat = await llamarMTR('catalogo');
+      if (!vigente()) return;
+      conteo.mtr.catalogo = indiceCatalogoMTR(cat.productos || []);
+      conteo.mtr.catalogoEn = Date.now();
+    }
+
+    mostrarPasoMTR('cargando', 'Trayendo lo que se movió en MTR desde que contaste…');
+    const primero = Math.min(...pendientes.flatMap(p => p.filas.map(f => Date.parse(f.actualizado_en))));
+    // Un día antes, por las dudas con la zona horaria: después se filtra por la hora exacta
+    const movs = await llamarMTR('movimientos', { desde: fechaEmpresa(primero - 24 * 3600 * 1000), deposito_id: depositoId });
+    if (!vigente()) return;
+
+    const { items, noEncontrados } = calcularSubidaMTR({
+      pendientes,
+      indice: conteo.mtr.catalogo,
+      movimientos: movs.movimientos || [],
+      propios: new Set(ajustes.map(a => a.movimiento_id).filter(Boolean)),
+      descontar: $c('cm-descontar').checked
+    });
+    // Si fallan muchos y son la mayoría, los IDs de la planilla no son los de la API: mejor no seguir
+    if (noEncontrados.length >= 10 && noEncontrados.length > items.length) {
+      throw errorConCodigo('ids_distintos', `${fmtNum(noEncontrados.length)} de ${fmtNum(pendientes.length)} artículos ` +
+        'contados no aparecen en MTR con el mismo ID que en la planilla. Hay que revisar cómo se corresponden antes de subir.');
+    }
+    if (!items.length) {
+      mensajeMTR(`
+        <div class="cx-aviso"><strong>Lo que falta subir no se encontró en MTR</strong>
+          ${noEncontrados.slice(0, 8).map(f => `${escaparHtml(f.art?.producto || f.mtr_id)} (${escaparHtml(f.motivo)})`).join(', ')}${noEncontrados.length > 8 ? '…' : ''}.
+          Siguen pendientes: revisalos en MTR, o borrá ese conteo si fue un error.</div>
+        <div class="form-actions"><button type="button" class="btn-primary" data-cm="cerrar">Cerrar</button></div>`);
+      return;
+    }
+
+    mostrarPasoMTR('cargando', `MTR está probando el ajuste de ${plural(items.length, 'artículo', 'artículos')}…`);
+    const prueba = await llamarMTR('ajustar', {
+      dry_run: true,
+      deposito_id: depositoId,
+      renglones: items.map(i => ({ ref: i.mtr_id, ...i.api, cantidad_nueva: i.queda }))
+    });
+    if (!vigente()) return;
+    const porRef = new Map((prueba.renglones || []).map(r => [r.ref, r]));
+    items.forEach(i => {
+      i.prueba = porRef.get(i.mtr_id) || { estado: 'error', mensaje: 'MTR no devolvió este artículo.' };
+      i.mtrAhora = i.prueba.cantidad_actual ?? null;
+      i.diferencia = i.mtrAhora === null ? null : i.queda - i.mtrAhora;
+    });
+
+    // Último cambio que entró en la revisión: lo cargado después sigue pendiente (+1 ms por los microsegundos de la base)
+    const ultimo = Math.max(...items.flatMap(i => i.filas.map(f => Date.parse(f.actualizado_en))));
+    conteo.subida = {
+      items,
+      noEncontrados,
+      depositoId,
+      deposito: depositos.find(d => d.deposito_id === depositoId)?.nombre || '',
+      descontar: $c('cm-descontar').checked,
+      incompleto: movs.completo === false,
+      hasta: new Date(ultimo + 1).toISOString(),
+      clave: `conteo-${crypto.randomUUID()}` // Idempotency-Key: MTR no aplica dos veces lo mismo
+    };
+    renderSubidaMTR();
+  } catch (err) {
+    if (!vigente()) return;
+    console.error('[Conteo] Subir a MTR:', err);
+    mostrarErrorMTR(err);
+  }
+}
+
+function renderSubidaMTR() {
+  const sub = conteo.subida;
+  mostrarPasoMTR('revision');
+  const grupo = d => sub.items.filter(i => destinoSubidaMTR(i) === d);
+  const errores = grupo('error');
+  const tiendas = grupo('tiendas');
+  const iguales = grupo('igual');
+  const cambian = [...grupo('cambia'), ...tiendas];
+  const validos = sub.items.filter(i => destinoSubidaMTR(i) !== 'error');
+
+  $c('cm-cambian').textContent = fmtNum(cambian.length);
+  $c('cm-cambian-desc').textContent = iguales.length
+    ? `${plural(iguales.length, 'ya está igual', 'ya están iguales')} en MTR` : `En ${sub.deposito}`;
+  $c('cm-contado').textContent = fmtNum(validos.reduce((s, i) => s + i.total, 0));
+  $c('cm-contado-desc').textContent = `MTR tiene ${fmtNum(validos.reduce((s, i) => s + i.mtrAhora, 0))}`;
+  $c('cm-diferencia').textContent = conSigno(cambian.reduce((s, i) => s + i.diferencia, 0));
+
+  const nombre = i => escaparHtml(conteo.productoDeId.get(i.mtr_id)?.producto || i.art?.producto || i.mtr_id);
+  const lista = (arr, extra = () => '') => arr.slice(0, 5).map(i => `${nombre(i)}${extra(i)}`).join(', ') + (arr.length > 5 ? '…' : '');
+  const avisos = [];
+  if (sub.noEncontrados.length) {
+    avisos.push(`<div class="cx-aviso"><strong>${plural(sub.noEncontrados.length, 'artículo contado no se encontró', 'artículos contados no se encontraron')} en MTR</strong>
+      No se suben y siguen pendientes: ${lista(sub.noEncontrados, f => ` (${escaparHtml(f.motivo)})`)}.</div>`);
+  }
+  if (errores.length) {
+    avisos.push(`<div class="cx-aviso"><strong>${plural(errores.length, 'artículo no se puede subir', 'artículos no se pueden subir')}</strong>
+      MTR los rechazó en la prueba; siguen pendientes. El motivo está en la tabla.</div>`);
+  }
+  if (tiendas.length) {
+    avisos.push(`<div class="cx-aviso"><strong>MTR pide confirmar ${plural(tiendas.length, 'subida grande', 'subidas grandes')} de stock</strong>
+      Son artículos publicados en tiendas conectadas a MTR: ${lista(tiendas)}. Marcá la confirmación de abajo para incluirlos.</div>`);
+  }
+  const negativos = sub.items.filter(i => i.negativo && sub.descontar);
+  if (negativos.length) {
+    avisos.push(`<div class="cx-aviso"><strong>Se entregó más de lo contado</strong>
+      Después de contar salió más de lo que había: quedan en 0. Revisalos: ${lista(negativos)}.</div>`);
+  }
+  const corridos = sub.items.filter(i => i.entreSectores);
+  if (corridos.length) {
+    avisos.push(`<div class="cx-aviso"><strong>Se movieron entre un sector y otro</strong>
+      Están en varios sectores y hubo movimientos en MTR entre los conteos: el total puede estar corrido. ${lista(corridos, i => ` (${conSigno(i.entreSectores)})`)}.</div>`);
+  }
+  if (sub.incompleto) {
+    avisos.push(`<div class="cx-aviso"><strong>MTR devolvió demasiados movimientos</strong>
+      Puede faltar alguno en «Movido después». Conviene subir más seguido.</div>`);
+  }
+  $c('cm-avisos').innerHTML = avisos.join('');
+
+  const orden = { error: 0, tiendas: 1, cambia: 2, igual: 3 };
+  const filas = [...sub.items].sort((a, b) =>
+    orden[destinoSubidaMTR(a)] - orden[destinoSubidaMTR(b)] || Math.abs(b.diferencia ?? 0) - Math.abs(a.diferencia ?? 0));
+  $c('cm-cambios').innerHTML = filas.map(i => {
+    const destino = destinoSubidaMTR(i);
+    const detalle = [textoVariante(i.art || {}) || i.etiqueta, conteo.productoDeId.get(i.mtr_id)?.codigo].filter(Boolean).join(' · ');
+    const sectores = i.sectores.length > 1
+      ? `<span class="cx-detalle">${i.sectores.map(s => `${escaparHtml(s.sector)}: ${fmtNum(s.cantidad)}`).join(' + ')}</span>` : '';
+    const motivo = destino === 'error'
+      ? `<span class="cx-detalle cm-error-texto">${escaparHtml(i.prueba?.mensaje || 'MTR no lo acepta')}</span>` : '';
+    const movido = i.movido
+      ? `${conSigno(i.movido)}${i.detalleMovido ? `<span class="cx-detalle">${escaparHtml(i.detalleMovido)}</span>` : ''}` +
+        (sub.descontar ? '' : '<span class="cx-detalle">No se descuenta</span>')
+      : '—';
+    const clase = i.diferencia > 0 ? 'dif-pos' : i.diferencia < 0 ? 'dif-neg' : '';
+    const queda = destino === 'error' ? '—'
+      : destino === 'igual' ? `${fmtNum(i.queda)} <span class="cx-detalle">Igual</span>`
+      : `<strong>${fmtNum(i.queda)}</strong> <span class="cx-detalle ${clase}">${conSigno(i.diferencia)}</span>`;
+    return `
+      <tr class="${destino === 'error' ? 'cm-fila-error' : ''}">
+        <td class="cell-title"><div><strong>${nombre(i)}</strong>
+          ${detalle ? `<span class="cx-detalle">${escaparHtml(detalle)}</span>` : ''}${sectores}${motivo}</div></td>
+        <td data-label="Contado" style="font-weight: 600;">${fmtNum(i.total)}</td>
+        <td data-label="Movido después">${movido}</td>
+        <td data-label="MTR ahora">${i.mtrAhora === null ? '—' : fmtNum(i.mtrAhora)}</td>
+        <td data-label="Queda">${queda}</td>
+      </tr>`;
+  }).join('');
+
+  $c('cm-tiendas-fila').classList.toggle('hidden', !tiendas.length);
+  actualizarBotonAplicarMTR();
+}
+
+// Lo que se manda a MTR y lo que ya está igual (se marca como subido sin tocar MTR)
+function seleccionSubidaMTR() {
+  const sub = conteo.subida;
+  if (!sub) return { enviar: [], iguales: [] };
+  const confirmarTiendas = $c('cm-confirmar-tiendas').checked;
+  return {
+    enviar: sub.items.filter(i => {
+      const d = destinoSubidaMTR(i);
+      return d === 'cambia' || (d === 'tiendas' && confirmarTiendas);
+    }),
+    iguales: sub.items.filter(i => destinoSubidaMTR(i) === 'igual')
+  };
+}
+
+function actualizarBotonAplicarMTR() {
+  const { enviar, iguales } = seleccionSubidaMTR();
+  const btn = $c('cm-aplicar');
+  btn.disabled = !enviar.length && !iguales.length;
+  btn.textContent = enviar.length ? `Aplicar en MTR (${fmtNum(enviar.length)})`
+    : iguales.length ? `Marcar como subidos (${fmtNum(iguales.length)})` : 'Nada para aplicar';
+}
+
+async function aplicarSubidaMTR() {
+  const sub = conteo.subida;
+  if (!sub) return;
+  const { enviar, iguales } = seleccionSubidaMTR();
+  if (!enviar.length && !iguales.length) return;
+  const btn = $c('cm-aplicar');
+  btn.disabled = true;
+  btn.textContent = 'Aplicando en MTR…';
+  $c('cm-cancelar').disabled = true;
+  conteo.subida = null; // se aplica una sola vez: para reintentar se vuelve a revisar contra MTR
+  const inv = conteo.inventario;
+
+  let resultado = { renglones: [], aviso: null };
+  try {
+    if (enviar.length) {
+      resultado = await llamarMTR('ajustar', {
+        dry_run: false,
+        inventario_id: inv.id,
+        deposito_id: sub.depositoId,
+        clave: sub.clave,
+        confirmar_subida_tiendas: $c('cm-confirmar-tiendas').checked,
+        observacion: `Conteo físico · ${inv.nombre}`,
+        renglones: enviar.map(i => ({ ref: i.mtr_id, ...i.api, diferencia: i.diferencia, contado: i.total }))
+      });
+    }
+  } catch (err) {
+    console.error('[Conteo] Aplicar en MTR:', err);
+    mostrarErrorMTR(err, {
+      titulo: 'No se pudo terminar de aplicar',
+      nota: 'Puede que una parte haya quedado aplicada en MTR. Tocá «Reintentar»: la web vuelve a comparar con MTR y solo manda lo que falte.',
+      excel: false
+    });
+    return;
+  } finally {
+    $c('cm-cancelar').disabled = false;
+  }
+
+  const porRef = new Map((resultado.renglones || []).map(r => [r.ref, r]));
+  const subidos = iguales.map(i => i.mtr_id);
+  const aprobar = [];
+  const fallidos = [];
+  enviar.forEach(i => {
+    const r = porRef.get(i.mtr_id);
+    if (r && ['ajustado', 'sin_cambio', 'pendiente_aprobacion'].includes(r.estado)) {
+      subidos.push(i.mtr_id);
+      if (r.estado === 'pendiente_aprobacion') aprobar.push(i);
+    } else {
+      fallidos.push({ ...i, mensaje: r?.mensaje || 'MTR no lo aplicó' });
+    }
+  });
+
+  let errorMarcado = null;
+  if (subidos.length) {
+    try {
+      await marcarConteosSubidos(inv.id, subidos, sub.hasta);
+    } catch (err) {
+      errorMarcado = err;
+    }
+  }
+  try {
+    conteo.conteos = await getConteosInventario(inv.id);
+  } catch (err) {
+    console.warn('[Conteo] No se pudieron releer los conteos:', err.message);
+  }
+  renderResumenConteo();
+  renderListaSector();
+
+  const ajustados = enviar.length - fallidos.length;
+  const nombre = i => escaparHtml(conteo.productoDeId.get(i.mtr_id)?.producto || i.mtr_id);
+  mensajeMTR(`
+    <div class="cm-listo"><strong>${ajustados ? `Listo: ${plural(ajustados, 'artículo ajustado', 'artículos ajustados')} en MTR` : 'Listo'}</strong>
+      ${escaparHtml(sub.deposito)}.${iguales.length ? ` ${plural(iguales.length, 'artículo ya estaba igual', 'artículos ya estaban iguales')}.` : ''}
+      Lo subido quedó marcado y deja de figurar como pendiente.</div>
+    ${aprobar.length ? `<div class="cx-aviso"><strong>${plural(aprobar.length, 'ajuste quedó', 'ajustes quedaron')} para aprobar en MTR</strong>
+      Aprobalos en la pantalla de Stock de MTR: ${aprobar.slice(0, 5).map(nombre).join(', ')}${aprobar.length > 5 ? '…' : ''}.</div>` : ''}
+    ${fallidos.length ? `<div class="cx-aviso"><strong>${plural(fallidos.length, 'artículo no se pudo subir', 'artículos no se pudieron subir')}</strong>
+      Siguen pendientes: ${fallidos.slice(0, 5).map(i => `${nombre(i)} (${escaparHtml(i.mensaje)})`).join(', ')}${fallidos.length > 5 ? '…' : ''}.</div>` : ''}
+    ${resultado.aviso ? `<div class="cx-aviso"><strong>Ojo</strong>${escaparHtml(resultado.aviso)}</div>` : ''}
+    ${errorMarcado ? `<div class="cx-aviso"><strong>MTR quedó ajustado, pero no se marcaron como subidos</strong>
+      ${escaparHtml(errorMarcado.message)}. Tocá «Revisar de nuevo»: lo que ya está igual en MTR se marca solo.</div>` : ''}
+    <div class="form-actions">
+      ${fallidos.length || errorMarcado ? '<button type="button" class="btn-secondary" data-cm="reintentar">Revisar de nuevo</button>' : ''}
+      <button type="button" class="btn-primary" data-cm="cerrar">Cerrar</button>
+    </div>`);
+  if (ajustados) showToast(`MTR actualizado: ${plural(ajustados, 'artículo', 'artículos')}`);
+}
+
 /* ---------- Eventos (se conectan una sola vez) ---------- */
 
 function iniciarEventosConteo() {
@@ -3140,7 +3595,27 @@ function iniciarEventosConteo() {
 
   $c('conteo-btn-planilla').addEventListener('click', () => openModal('conteoPlanillaModal'));
   $c('conteo-btn-excel').addEventListener('click', abrirExcelMTR);
+  $c('conteo-btn-mtr').addEventListener('click', abrirSubidaMTR);
   $c('conteo-btn-terminar').addEventListener('click', terminarInventario);
+
+  // Subir a MTR por la API
+  $c('cm-aplicar').addEventListener('click', aplicarSubidaMTR);
+  $c('cm-cancelar').addEventListener('click', () => closeModal('conteoMtrModal'));
+  $c('cm-deposito').addEventListener('change', e => {
+    localStorage.setItem('conteo_mtr_deposito', e.target.value);
+    prepararSubidaMTR();
+  });
+  $c('cm-descontar').addEventListener('change', prepararSubidaMTR);
+  $c('cm-confirmar-tiendas').addEventListener('change', actualizarBotonAplicarMTR);
+  $c('cm-mensaje').addEventListener('click', e => {
+    const accion = e.target.closest('[data-cm]')?.dataset.cm;
+    if (accion === 'reintentar') prepararSubidaMTR();
+    else if (accion === 'cerrar') closeModal('conteoMtrModal');
+    else if (accion === 'excel') {
+      closeModal('conteoMtrModal');
+      abrirExcelMTR();
+    }
+  });
   $c('conteo-btn-refrescar').addEventListener('click', () => cargarConteo({ catalogo: false }));
 
   const vacio = $c('conteo-vacio');
