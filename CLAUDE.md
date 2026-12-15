@@ -19,7 +19,8 @@ conteo queda guardado por fecha, y el gráfico "Pedidos por día" muestra ese hi
 - **Frontend:** HTML + CSS + **JavaScript vanilla** (sin framework, sin bundler).
   - No hay `package.json` ni build en la raíz: el sitio se sirve como **estático**.
   - Archivos: `index.html`, `app.js` (lógica/UI), `supabase.js` (cliente backend), `style.css`.
-  - Librerías por CDN desde `index.html` (Chart.js para los gráficos, SheetJS/XLSX para los Excel).
+  - Librerías por CDN desde `index.html` (Chart.js para los gráficos, SheetJS/XLSX para los Excel,
+    JSZip para completar la planilla de MTR sin perder su formato).
 - **Backend:** [Supabase](https://supabase.com) — proyecto `veexubtrpaplivoyuuli`.
   - Auth (email + contraseña), base Postgres vía PostgREST, y 3 **Edge Functions** (Deno).
 - **Fuente de los envíos:** Google Drive (API), carpeta `Etiquetas Fibra Fitness`.
@@ -73,6 +74,9 @@ si hay sesión, el `access_token` del usuario.
 | `historial_envios` / `historial_errores` | Puntos horarios de la carga de jornada (ya no se muestran). |
 | `stock_movimientos` | Historial de stock por SKU (buscador de stock). |
 | `drive_archivos_procesados` | Registro de archivos de Drive ya procesados. |
+| `inventarios` | Inventarios por sector (vista Conteo). Uno solo abierto a la vez; lo termina el admin. |
+| `inventario_articulos` | Catálogo de MTR copiado de su planilla (clave: ID de MTR, V…/P…). |
+| `inventario_conteos` | Lo contado: artículo + sector + cantidad, con estado de subida a MTR. |
 
 > Los **envíos** del día NO salen de una tabla: se cuentan en vivo desde Drive (Edge Function), que
 > además guarda cada conteo en `envios_diarios` para el historial. Lo que sí vive en `jornadas`
@@ -131,7 +135,7 @@ secciones según estos flags:
 - `permiso_carga_trabajo` — sincronizar Drive, cargar jornada, generar Excel Andreani.
 - `permiso_carga_manual` — carga manual de datos.
 - `permiso_reinicio_metricas` — resetear contadores.
-- `permiso_stock` — buscador / movimientos de stock.
+- `permiso_stock` — buscador / movimientos de stock y conteo de inventario.
 
 ## Design system
 
@@ -200,6 +204,32 @@ usar la de tu propio proyecto.
   que termine el día (`completarHistorialReciente`). El historial se cargó desde el 09/04/2026
   (inicio de las carpetas en Drive) llamando a la función fecha por fecha. Los colores de canal son
   una paleta validada para daltonismo en ese orden (`CANALES`): si se reordena, revalidar.
+- **Conteo de inventario** (vista "Conteo", menú lateral; migración `20261215_inventario_conteo.sql`,
+  aplicada el 15/12/2026). Sirve para recorrer el depósito por sector y actualizar el stock de MTR
+  con su planilla «Actualizar stock con Excel» (MTR → Inventario). Lógica en `app.js` (sección
+  CONTEO DE INVENTARIO), datos en `supabase.js`.
+  - **Catálogo:** se sube la planilla de MTR (hoja «Stock»: ID, Código del producto, SKU, Producto,
+    Talle, Color, Tela, Stock actual, Stock nuevo) y queda en `inventario_articulos`. La clave es el
+    **ID** de MTR: el SKU está vacío en la mitad de las filas. Las columnas se buscan por nombre. Las
+    filas grises (kits, "No lleva stock") no se cuentan.
+  - **Contar:** sector (texto libre) + buscador (código, nombre, SKU o ID) → grilla color × talle (en
+    el orden de MTR). Vacío = no contado, 0 = no hay. Cargar el mismo artículo en el mismo sector
+    **reemplaza**; el total de un artículo es la **suma de sus sectores**. Conteo a ciegas: la grilla
+    no muestra el stock de MTR.
+  - **Excel para MTR:** con una planilla **recién bajada** de MTR, la web pone en «Stock nuevo» el
+    total de cada artículo pendiente y deja el resto igual. Toca solo esas celdas del XML con JSZip
+    (`completarPlanillaMTR`): conserva colores, protección y la hoja de instrucciones. Antes de
+    ofrecer la descarga relee el archivo generado y lo compara con lo esperado. Después, «Ya lo
+    apliqué en MTR» marca esos conteos como subidos (`inventario_marcar_subidos`).
+  - **Pendiente / subido** (lo hace la base con triggers): `subido_en` null = falta subir;
+    `subido_cantidad` = lo último que se subió. Cambiar una cantidad la deja pendiente. Borrar un
+    conteo que alguna vez se subió deja pendientes los otros sectores del artículo (MTR tiene un total
+    que lo incluía). Un artículo ya subido **no se vuelve a mandar** si no cambió: re-mandarlo pisaría
+    las ventas que hubo en el medio.
+  - **Límite conocido:** si un artículo está en dos sectores y se vende entre un conteo y otro, el
+    total puede quedar corrido por esas unidades; la revisión del Excel marca esos artículos.
+  - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
+    `permiso_stock`); terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).
   Si Andreani vuelve a cambiar el diseño, el Excel sale vacío: usar el modo `debug` de la función
   para ver el texto crudo y ajustar el parser (ver su `DEPLOY.md`).

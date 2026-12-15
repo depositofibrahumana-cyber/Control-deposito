@@ -9,11 +9,13 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css?v=6">
+  <link rel="stylesheet" href="style.css?v=7">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <!-- JSZip: completa la planilla de MTR tocando solo los números (conserva su formato) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@4/dist/tesseract.min.js"></script>
 </head>
 
@@ -43,6 +45,9 @@
       <button class="nav-btn auth-required" data-perm="stock"
         onclick="switchView('view-stock', this, 'Control de Stock')" aria-label="Ir a Gestión de Stock">📦
         Stock</button>
+      <button class="nav-btn auth-required" data-perm="stock"
+        onclick="switchView('view-conteo', this, 'Conteo de Inventario')" aria-label="Ir al conteo de inventario">📋
+        Conteo</button>
 
       <hr class="auth-required" />
 
@@ -366,6 +371,129 @@
       </section>
     </div>
 
+    <!-- Vista: Conteo de inventario por sector. La lógica está en app.js (sección CONTEO DE INVENTARIO). -->
+    <div id="view-conteo" class="view hidden">
+      <!-- 1. Inventario abierto: avance y acciones -->
+      <section class="nivel-urgencia" aria-labelledby="conteo-titulo">
+        <div class="section-head">
+          <div>
+            <h3 style="margin: 0;" id="conteo-titulo">Conteo de inventario</h3>
+            <p class="section-sub" id="conteo-sub" aria-live="polite">Cargando…</p>
+          </div>
+          <div class="conteo-acciones hidden" id="conteo-acciones">
+            <button type="button" class="btn-secondary" id="conteo-btn-planilla">Actualizar planilla</button>
+            <button type="button" class="btn-primary" id="conteo-btn-excel">Generar Excel para MTR</button>
+          </div>
+        </div>
+
+        <!-- Sin planilla o sin inventario abierto: lo arma renderConteo -->
+        <div id="conteo-vacio" class="conteo-vacio hidden"></div>
+
+        <div id="conteo-panel" class="hidden">
+          <div class="kpi-grid kpi-grid--auto conteo-kpis">
+            <div class="kpi-card info">
+              <h4>Sectores</h4>
+              <div class="kpi-value" id="ck-sectores">–</div>
+              <p class="kpi-desc">Con algo contado</p>
+            </div>
+            <div class="kpi-card success">
+              <h4>Artículos contados</h4>
+              <div class="kpi-value" id="ck-articulos">–</div>
+              <p class="kpi-desc" id="ck-articulos-desc">Talle y color</p>
+            </div>
+            <div class="kpi-card info">
+              <h4>Unidades</h4>
+              <div class="kpi-value" id="ck-unidades">–</div>
+              <p class="kpi-desc">Contadas en total</p>
+            </div>
+            <div class="kpi-card warning">
+              <h4>Falta subir a MTR</h4>
+              <div class="kpi-value" id="ck-pendientes">–</div>
+              <p class="kpi-desc">Artículos para el próximo Excel</p>
+            </div>
+          </div>
+          <!-- Un botón por sector ya contado: toca y pasa a contar ese sector -->
+          <div class="conteo-sectores" id="conteo-sectores" aria-label="Sectores contados"></div>
+          <div class="conteo-pie">
+            <button type="button" class="btn-small danger hidden" id="conteo-btn-terminar">Terminar inventario</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Contar: sector + artículo + grilla de talles y colores -->
+      <section class="nivel-urgencia hidden" id="conteo-contar" aria-labelledby="conteo-contar-titulo">
+        <h3 id="conteo-contar-titulo">Contar</h3>
+        <datalist id="lista-sectores-conteo"></datalist>
+        <search class="conteo-busqueda">
+          <div class="form-group">
+            <label for="conteo-sector">Sector</label>
+            <input type="text" id="conteo-sector" name="sector" list="lista-sectores-conteo" maxlength="40" required
+              autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="next"
+              placeholder="Ej: Pasillo 1, Estantería A…" aria-describedby="conteo-sector-ayuda">
+            <small class="campo-ayuda" id="conteo-sector-ayuda">Lo que cargues queda en este sector.</small>
+          </div>
+          <div class="form-group">
+            <label for="conteo-buscar">Artículo</label>
+            <input type="text" id="conteo-buscar" name="buscar" maxlength="60" inputmode="search" enterkeyhint="search"
+              autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
+              placeholder="Código o nombre: 1167, zurich…" aria-describedby="conteo-buscar-ayuda"
+              aria-controls="conteo-resultados">
+            <small class="campo-ayuda" id="conteo-buscar-ayuda">Enter abre el primero de la lista.</small>
+          </div>
+        </search>
+        <div id="conteo-resultados" class="conteo-resultados" aria-live="polite"></div>
+
+        <!-- Artículo abierto: un casillero por talle y color -->
+        <form id="conteo-producto" class="conteo-producto hidden" novalidate aria-labelledby="cp-nombre">
+          <div class="conteo-producto-head">
+            <div>
+              <strong id="cp-nombre"></strong>
+              <span class="conteo-producto-meta" id="cp-detalle"></span>
+            </div>
+            <button type="button" class="btn-small" id="cp-cerrar">Cerrar</button>
+          </div>
+          <p class="campo-ayuda conteo-ayuda-grilla">Escribí cuántas hay de cada uno en este sector. Vacío = no lo contaste; 0 = no hay.
+            Enter pasa al siguiente casillero.</p>
+          <div class="conteo-grilla-wrap">
+            <table class="conteo-grilla" id="cp-grilla"></table>
+          </div>
+          <p class="campo-error hidden" id="cp-error" role="alert"></p>
+          <p class="conteo-nota" id="cp-otros"></p>
+          <div class="conteo-producto-acciones">
+            <span class="conteo-producto-total" id="cp-total" aria-live="polite"></span>
+            <button type="button" class="btn-secondary" id="cp-cancelar">Cancelar</button>
+            <button type="submit" class="btn-primary" id="cp-guardar">Guardar conteo</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 3. Lo contado en el sector elegido -->
+      <section class="nivel-urgencia hidden" id="conteo-lista-sec" aria-labelledby="conteo-lista-titulo">
+        <div class="section-head">
+          <div>
+            <h3 style="margin: 0;" id="conteo-lista-titulo">Contado en el sector</h3>
+            <p class="section-sub" id="conteo-lista-sub"></p>
+          </div>
+          <button type="button" class="btn-secondary" id="conteo-btn-refrescar" title="Traer lo último que cargaron"
+            aria-label="Refrescar conteos">🔄</button>
+        </div>
+        <div class="table-container">
+          <table class="data-table table-cards conteo-tabla">
+            <thead>
+              <tr>
+                <th>Artículo</th>
+                <th>Contado</th>
+                <th>Unidades</th>
+                <th>Estado</th>
+                <th><span class="sr-only">Acciones</span></th>
+              </tr>
+            </thead>
+            <tbody id="conteo-lista"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
     <!-- Modal: Control de Stock por SKU (Buscador Flotante) -->
     <div id="stockSearchModal" class="modal" role="dialog" aria-labelledby="stockSearchTitle" aria-modal="true">
       <div class="modal-content" style="max-width: 800px;">
@@ -635,11 +763,117 @@
     </div>
   </div>
 
-  <!-- Notificaciones Toast -->
-  <div id="toast-container"></div>
+  <!-- Modal: Cargar o actualizar la planilla de MTR (catálogo para buscar al contar) -->
+  <div id="conteoPlanillaModal" class="modal" role="dialog" aria-labelledby="conteoPlanillaTitle" aria-modal="true">
+    <div class="modal-content">
+      <span class="close" onclick="closeModal('conteoPlanillaModal')" role="button" aria-label="Cerrar modal">&times;</span>
+      <h2 id="conteoPlanillaTitle">Planilla de MTR</h2>
+      <p>Bajá la planilla en MTR → Inventario (la de «Actualizar stock con Excel») y soltala acá. Se usa para
+        buscar los artículos mientras contás: no cambia nada en MTR.</p>
 
-  <script src="supabase.js?v=5"></script>
-  <script src="app.js?v=7"></script>
+      <label class="drop-zone conteo-zona" id="conteo-planilla-zona" for="conteo-planilla-input">
+        <svg class="conteo-zona-icono" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <path d="M8 13h8M8 17h8M10 9H8" />
+        </svg>
+        <span class="conteo-zona-texto">Arrastrá la planilla acá o <strong>tocá para elegirla</strong></span>
+        <span class="file-formats">stock-actualizar-AAAA-MM-DD.xlsx</span>
+        <input type="file" id="conteo-planilla-input" class="sr-only" accept=".xlsx">
+      </label>
+
+      <div class="upload-status hidden" id="conteo-planilla-estado" role="status">
+        <div class="loader"></div>
+        <span id="conteo-planilla-estado-texto">Leyendo la planilla…</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Generar el Excel para subir a MTR con lo contado -->
+  <div id="conteoExcelModal" class="modal" role="dialog" aria-labelledby="conteoExcelTitle" aria-modal="true">
+    <div class="modal-content conteo-excel-modal">
+      <span class="close" onclick="closeModal('conteoExcelModal')" role="button" aria-label="Cerrar modal">&times;</span>
+      <h2 id="conteoExcelTitle">Excel para MTR</h2>
+      <p id="cx-intro"></p>
+
+      <div id="cx-paso-planilla">
+        <ol class="conteo-pasos">
+          <li>En MTR → Inventario, bajá la planilla <strong>de ahora</strong> («Actualizar stock con Excel»). Tiene que ser
+            nueva: así lo que no contaste queda con el stock de hoy.</li>
+          <li>Soltala acá. La web completa «Stock nuevo» solo de los artículos que contaste y te devuelve el mismo archivo.</li>
+        </ol>
+        <label class="drop-zone conteo-zona" id="conteo-excel-zona" for="conteo-excel-input">
+          <svg class="conteo-zona-icono" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+            <polyline points="14 2 14 8 20 8" />
+            <path d="M12 18v-6M9 15l3 3 3-3" />
+          </svg>
+          <span class="conteo-zona-texto">Arrastrá la planilla de MTR acá o <strong>tocá para elegirla</strong></span>
+          <span class="file-formats">stock-actualizar-AAAA-MM-DD.xlsx</span>
+          <input type="file" id="conteo-excel-input" class="sr-only" accept=".xlsx">
+        </label>
+        <div class="upload-status hidden" id="conteo-excel-estado" role="status">
+          <div class="loader"></div>
+          <span id="conteo-excel-estado-texto">Completando la planilla…</span>
+        </div>
+      </div>
+
+      <div id="cx-resultado" class="hidden">
+        <p class="cx-deposito" id="cx-deposito"></p>
+        <div class="kpi-grid kpi-grid--auto">
+          <div class="kpi-card info">
+            <h4>Artículos que cambian</h4>
+            <div class="kpi-value" id="cx-cambian">–</div>
+            <p class="kpi-desc">En «Stock nuevo»</p>
+          </div>
+          <div class="kpi-card success">
+            <h4>Contado</h4>
+            <div class="kpi-value" id="cx-contado">–</div>
+            <p class="kpi-desc" id="cx-contado-desc">Unidades</p>
+          </div>
+          <div class="kpi-card warning">
+            <h4>Diferencia</h4>
+            <div class="kpi-value" id="cx-diferencia">–</div>
+            <p class="kpi-desc">Contado menos MTR</p>
+          </div>
+        </div>
+        <div id="cx-avisos" class="cx-avisos"></div>
+        <div class="table-container cx-tabla">
+          <table class="data-table table-cards">
+            <thead>
+              <tr>
+                <th>Artículo</th>
+                <th>MTR hoy</th>
+                <th>Contado</th>
+                <th>Diferencia</th>
+              </tr>
+            </thead>
+            <tbody id="cx-cambios"></tbody>
+          </table>
+        </div>
+        <p class="metricas-nota">Ordenado por la diferencia más grande. Si algo no cierra, recontalo antes de subir.</p>
+
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" id="cx-otra">Usar otra planilla</button>
+          <button type="button" class="btn-primary" id="cx-descargar">Descargar Excel</button>
+        </div>
+
+        <div id="cx-subir" class="cx-subir hidden">
+          <p><strong>Ahora en MTR:</strong> Inventario → «Actualizar stock con Excel» → subí el archivo que se descargó,
+            revisá los cambios y tocá «Aplicar y publicar». Cuando esté aplicado, marcalo acá:</p>
+          <button type="button" class="btn-primary" id="cx-marcar">Ya lo apliqué en MTR</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notificaciones Toast -->
+  <div id="toast-container" aria-live="polite"></div>
+
+  <script src="supabase.js?v=6"></script>
+  <script src="app.js?v=8"></script>
 </body>
 
 </html>

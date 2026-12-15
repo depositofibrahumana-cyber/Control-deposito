@@ -1326,6 +1326,7 @@ document.getElementById('sidebar-menu')?.addEventListener('click', (e) => {
 
 function switchView(viewId, btnElement, titleText) {
   if (viewId === 'view-admin') loadAdminUsers();
+  if (viewId === 'view-conteo') abrirConteo();
   if (viewId === 'view-stock') {
     renderRecentMovements();
     cargarMetricasStock();
@@ -2178,6 +2179,1066 @@ setInterval(() => {
   const el = document.getElementById('reloj');
   if (el) el.innerText = new Date().toLocaleTimeString('es-ES');
 }, 1000);
+
+/* ==================================
+  CONTEO DE INVENTARIO (vista "Conteo")
+  Se recorre el depósito sector por sector y se carga cuánto hay de cada artículo.
+  - Los artículos salen de la planilla de MTR (Inventario → «Actualizar stock con Excel»),
+    identificados por su ID (V… / P…): el SKU está vacío en muchas filas.
+  - Un conteo = artículo + sector + cantidad. El total de un artículo es la suma de sus
+    sectores. Cargar de nuevo el mismo artículo en el mismo sector reemplaza (no suma).
+  - Al cerrar un sector: con una planilla recién bajada de MTR, la web completa «Stock nuevo»
+    de los artículos que falta subir (con el total de todos sus sectores) y devuelve el mismo
+    archivo: solo cambian esos números, así MTR recibe exactamente su formato. Lo que no se
+    contó queda como vino. Después se marcan como subidos para no volver a mandarlos (si se
+    mandaran de nuevo, pisarían las ventas que hubo en el medio).
+  Tablas: inventarios, inventario_articulos, inventario_conteos (migración 20261215).
+===================================== */
+
+// Encabezados de la planilla de MTR que usa la web. Se buscan por nombre (sin importar
+// tildes ni mayúsculas), así no importa si MTR cambia el orden de las columnas.
+const COLUMNAS_MTR = {
+  id: 'ID', codigo: 'Código del producto', sku: 'SKU', producto: 'Producto', talle: 'Talle',
+  color: 'Color', tela: 'Tela', stockActual: 'Stock actual', stockNuevo: 'Stock nuevo'
+};
+const CONTEO_MAX_RESULTADOS = 12;     // artículos que muestra el buscador
+const CONTEO_MAX_CANTIDAD = 100000;   // tope de un casillero (evita un número tipeado de más)
+
+const conteo = {
+  inventario: null,          // inventario abierto (fila de inventarios) o null
+  catalogo: [],              // filas de la planilla de MTR (kits incluidos)
+  porId: new Map(),          // mtr_id → artículo
+  productos: [],             // artículos que llevan stock, agrupados por producto
+  productoPorClave: new Map(),
+  productoDeId: new Map(),   // mtr_id → producto
+  conteos: [],               // conteos del inventario abierto
+  sector: localStorage.getItem('conteo_sector') || '',
+  abierto: null,             // producto con la grilla abierta
+  resultados: [],            // último resultado del buscador
+  envio: null,               // Excel para MTR en preparación
+  listo: false,              // ya se cargó una vez el catálogo
+  eventos: false             // eventos de la vista ya conectados
+};
+
+const $c = id => document.getElementById(id);
+
+// Minúsculas y sin tildes, para buscar: "Calzá" → "calza"
+const normalizarBusqueda = t => String(t ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+// Sin repetir y en el orden en que aparecen (el texto vacío también cuenta)
+const unicosEnOrden = lista => [...new Set(lista)];
+const sumaCantidades = filas => filas.reduce((s, c) => s + (Number(c.cantidad) || 0), 0);
+const conSigno = n => (n > 0 ? '+' : '') + fmtNum(n);
+const plural = (n, uno, varios) => `${fmtNum(n)} ${n === 1 ? uno : varios}`;
+// Alguna vez se subió a MTR (aunque después se haya editado): MTR tiene esa cantidad en su total
+const seSubio = c => c.subido_cantidad !== null && c.subido_cantidad !== undefined;
+const textoVariante = a => [a.talle, a.color, a.tela].filter(Boolean).join(' · ');
+const claveProducto = a => `${a.codigo || ''}|${a.producto}`;
+const fechaCorta = iso => new Date(iso).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+const fechaHoraCorta = iso => new Date(iso).toLocaleString('es-AR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+// Enter de verdad (no el que confirma un texto en un teclado con IME)
+const esEnter = e => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229;
+
+async function abrirConteo() {
+  iniciarEventosConteo();
+  await cargarConteo();
+}
+
+// Trae el inventario abierto y sus conteos (y el catálogo, la primera vez o si se pide)
+async function cargarConteo({ catalogo = !conteo.listo } = {}) {
+  const sub = $c('conteo-sub');
+  try {
+    const [cat, inv] = await Promise.all([
+      catalogo ? getCatalogoInventario() : null,
+      getInventarioAbierto()
+    ]);
+    if (cat) usarCatalogo(cat);
+    conteo.inventario = inv;
+    conteo.conteos = inv ? await getConteosInventario(inv.id) : [];
+    conteo.listo = true;
+    renderConteo();
+  } catch (err) {
+    console.error('[Conteo]', err);
+    const falta = /inventari/i.test(err.message) && /(does not exist|schema cache|404)/i.test(err.message);
+    sub.textContent = falta
+      ? 'Falta crear las tablas del conteo en Supabase (migración 20261215_inventario_conteo.sql).'
+      : 'No se pudo cargar el conteo: ' + err.message;
+  }
+}
+
+function usarCatalogo(filas) {
+  conteo.catalogo = filas;
+  conteo.porId = new Map(filas.map(a => [a.mtr_id, a]));
+  const grupos = new Map();
+  filas.forEach(a => {
+    if (!a.lleva_stock) return; // kits y artículos sin stock: no se cuentan
+    const clave = claveProducto(a);
+    if (!grupos.has(clave)) grupos.set(clave, { clave, codigo: a.codigo || '', producto: a.producto, variantes: [] });
+    grupos.get(clave).variantes.push(a);
+  });
+  conteo.productoPorClave = grupos;
+  conteo.productos = [...grupos.values()];
+  conteo.productoDeId = new Map();
+  conteo.productos.forEach(p => {
+    p.variantes.sort((x, y) => x.orden - y.orden); // los talles quedan en el orden de MTR (S, M, L…)
+    p.variantes.forEach(v => conteo.productoDeId.set(v.mtr_id, p));
+    p.codigoNorm = normalizarBusqueda(p.codigo);
+    p.busqueda = normalizarBusqueda([p.codigo, p.producto, ...p.variantes.flatMap(v => [v.sku, v.tela])]
+      .filter(Boolean).join(' '));
+  });
+}
+
+/* ---------- Pantalla ---------- */
+
+function renderConteo() {
+  const inv = conteo.inventario;
+  const hayCatalogo = conteo.productos.length > 0;
+  const listo = hayCatalogo && !!inv;
+  const vacio = $c('conteo-vacio');
+
+  ['conteo-acciones', 'conteo-panel', 'conteo-contar', 'conteo-lista-sec']
+    .forEach(id => $c(id).classList.toggle('hidden', !listo));
+  vacio.classList.toggle('hidden', listo);
+  $c('conteo-btn-terminar').classList.toggle('hidden', !(inv && currentProfile?.is_admin));
+  $c('conteo-titulo').textContent = inv ? inv.nombre : 'Conteo de inventario';
+
+  const variantes = conteo.productos.reduce((s, p) => s + p.variantes.length, 0);
+  const ultimaPlanilla = conteo.catalogo.reduce((m, a) => (a.actualizado_en > m ? a.actualizado_en : m), '');
+  const textoPlanilla = hayCatalogo
+    ? `Planilla de MTR: ${fmtNum(variantes)} artículos, cargada el ${fechaHoraCorta(ultimaPlanilla)}` : '';
+
+  if (!hayCatalogo) {
+    $c('conteo-sub').textContent = 'Primero, la planilla de MTR.';
+    vacio.innerHTML = `
+      <p><strong>Para empezar, cargá la planilla de MTR.</strong> Es la que se baja en Inventario →
+        «Actualizar stock con Excel». La web la usa para buscar los artículos mientras contás.</p>
+      <button type="button" class="btn-primary" data-accion="planilla">Cargar planilla de MTR</button>`;
+  } else if (!inv) {
+    $c('conteo-sub').textContent = textoPlanilla;
+    const hoy = new Date();
+    vacio.innerHTML = `
+      <p><strong>No hay un inventario abierto.</strong> Empezá uno: lo que se cuente queda dentro de él y, si un
+        artículo aparece en varios sectores, se suma.</p>
+      <form class="conteo-vacio-form" id="conteo-form-empezar" novalidate>
+        <div class="form-group">
+          <label for="conteo-nombre-inv">Nombre del inventario</label>
+          <input type="text" id="conteo-nombre-inv" name="nombre" maxlength="60" required autocomplete="off"
+            value="${escaparHtml(`Inventario ${MESES[hoy.getMonth()]} ${hoy.getFullYear()}`)}">
+        </div>
+        <button type="submit" class="btn-primary">Empezar inventario</button>
+      </form>`;
+  } else {
+    $c('conteo-sub').textContent = `Empezado el ${fechaCorta(inv.creado_en)} · ${textoPlanilla}`;
+    vacio.innerHTML = '';
+  }
+
+  if (listo) {
+    $c('conteo-sector').value = conteo.sector;
+    renderResumenConteo();
+    renderListaSector();
+    actualizarBuscadorConteo();
+  }
+}
+
+// Sectores con algo contado: { sector, unidades, articulos, pendientes }
+function resumenPorSector() {
+  const grupos = new Map();
+  conteo.conteos.forEach(c => {
+    if (!grupos.has(c.sector)) grupos.set(c.sector, { sector: c.sector, unidades: 0, articulos: 0, pendientes: 0 });
+    const g = grupos.get(c.sector);
+    g.unidades += c.cantidad;
+    g.articulos += 1;
+    if (!c.subido_en) g.pendientes += 1;
+  });
+  return [...grupos.values()].sort((a, b) => a.sector.localeCompare(b.sector, 'es', { numeric: true }));
+}
+
+const idsPendientesConteo = () => new Set(conteo.conteos.filter(c => !c.subido_en).map(c => c.mtr_id));
+
+function renderResumenConteo() {
+  const sectores = resumenPorSector();
+  const contados = new Set(conteo.conteos.map(c => c.mtr_id)).size;
+  const variantes = conteo.productos.reduce((s, p) => s + p.variantes.length, 0);
+  const pendientes = idsPendientesConteo().size;
+
+  $c('ck-sectores').textContent = fmtNum(sectores.length);
+  $c('ck-articulos').textContent = fmtNum(contados);
+  $c('ck-articulos-desc').textContent = `De ${fmtNum(variantes)} con stock en MTR`;
+  $c('ck-unidades').textContent = fmtNum(sumaCantidades(conteo.conteos));
+  $c('ck-pendientes').textContent = fmtNum(pendientes);
+  $c('conteo-btn-excel').textContent = pendientes ? `Generar Excel para MTR (${fmtNum(pendientes)})` : 'Generar Excel para MTR';
+
+  $c('conteo-sectores').innerHTML = sectores.map(s => `
+    <button type="button" class="conteo-chip" data-sector="${escaparHtml(s.sector)}"
+      aria-pressed="${claveTexto(s.sector) === claveTexto(conteo.sector)}">
+      ${escaparHtml(s.sector)}
+      <span class="conteo-chip-cant">${fmtNum(s.unidades)} u.</span>
+      ${s.pendientes ? '<span class="conteo-chip-pend">· falta subir</span>' : ''}
+    </button>`).join('');
+
+  $c('lista-sectores-conteo').innerHTML = sectores
+    .map(s => `<option value="${escaparHtml(s.sector)}"></option>`).join('');
+}
+
+/* ---------- Sector ---------- */
+
+// Fija el sector en el que se está contando. Si es uno ya usado escrito distinto
+// ("pasillo 1" / "Pasillo 1"), queda como el que ya estaba. Devuelve false si se canceló.
+function aplicarSector(valor, { reabrir = true } = {}) {
+  const input = $c('conteo-sector');
+  const sector = canonizar(valor, resumenPorSector().map(s => s.sector)).slice(0, 40);
+  if (sector === conteo.sector) {
+    input.value = sector;
+    return true;
+  }
+  if (conteo.abierto && grillaModificada() &&
+      !confirm(`Tenés cantidades sin guardar de «${conteo.abierto.producto}». Si cambiás de sector se descartan. ¿Cambiar igual?`)) {
+    input.value = conteo.sector;
+    return false;
+  }
+  conteo.sector = sector;
+  localStorage.setItem('conteo_sector', sector);
+  input.value = sector;
+  input.removeAttribute('aria-invalid');
+  if (conteo.abierto) {
+    if (reabrir && sector) abrirProductoConteo(conteo.abierto.clave, { foco: false });
+    else cerrarProductoConteo({ forzar: true });
+  }
+  renderResumenConteo();
+  renderListaSector();
+  renderResultadosConteo();
+  actualizarBuscadorConteo();
+  return true;
+}
+
+function actualizarBuscadorConteo() {
+  const haySector = !!$c('conteo-sector').value.trim();
+  const buscar = $c('conteo-buscar');
+  buscar.disabled = !haySector;
+  buscar.placeholder = haySector ? 'Código o nombre: 1167, zurich…' : 'Primero escribí el sector';
+}
+
+/* ---------- Buscador ---------- */
+
+function buscarProductosConteo(texto) {
+  const q = normalizarBusqueda(texto).trim();
+  if (!q) return [];
+  const porId = conteo.productoDeId.get(texto.trim().toUpperCase()); // también busca por ID de MTR (V1485)
+  const palabras = q.split(/\s+/);
+  const encontrados = [];
+  conteo.productos.forEach(p => {
+    let puntos;
+    if (p === porId) puntos = -1;
+    else if (!palabras.every(w => p.busqueda.includes(w))) return;
+    // Primero el código exacto, después los códigos que empiezan así, después por nombre
+    else if (p.codigoNorm === q) puntos = 0;
+    else if (p.codigoNorm.startsWith(q)) puntos = 1;
+    else if (normalizarBusqueda(p.producto).startsWith(q)) puntos = 2;
+    else puntos = 3;
+    encontrados.push({ p, puntos });
+  });
+  encontrados.sort((a, b) => a.puntos - b.puntos || a.p.producto.localeCompare(b.p.producto, 'es', { numeric: true }));
+  return encontrados.map(e => e.p);
+}
+
+function renderResultadosConteo() {
+  const cont = $c('conteo-resultados');
+  const texto = $c('conteo-buscar').value;
+  conteo.resultados = buscarProductosConteo(texto);
+  if (!texto.trim()) {
+    cont.innerHTML = '';
+    return;
+  }
+  if (!conteo.resultados.length) {
+    cont.innerHTML = `<p class="conteo-resultados-nota">No hay artículos con «${escaparHtml(texto.trim())}». Probá con el código o parte del nombre.</p>`;
+    return;
+  }
+  const contadosAca = new Set(conteo.conteos.filter(c => c.sector === conteo.sector).map(c => c.mtr_id));
+  const resto = conteo.resultados.length - CONTEO_MAX_RESULTADOS;
+  cont.innerHTML = conteo.resultados.slice(0, CONTEO_MAX_RESULTADOS).map(p => {
+    const n = p.variantes.length;
+    const yaAca = p.variantes.filter(v => contadosAca.has(v.mtr_id)).length;
+    const meta = yaAca ? `<strong>${yaAca} de ${n} contados acá</strong>` : (n === 1 ? 'Único' : `${n} variantes`);
+    return `
+      <button type="button" class="conteo-resultado" data-clave="${escaparHtml(p.clave)}">
+        <span class="cr-codigo">${escaparHtml(p.codigo || '—')}</span>
+        <span class="cr-nombre">${escaparHtml(p.producto)}</span>
+        <span class="cr-meta">${meta}</span>
+      </button>`;
+  }).join('') + (resto > 0 ? `<p class="conteo-resultados-nota">Y ${fmtNum(resto)} más: escribí algo más preciso.</p>` : '');
+}
+
+/* ---------- Grilla de un artículo ---------- */
+
+function abrirProductoConteo(clave, { foco = true } = {}) {
+  const p = conteo.productoPorClave.get(clave);
+  if (!p) return;
+  const sectorInput = $c('conteo-sector');
+  if (!sectorInput.value.trim()) {
+    sectorInput.setAttribute('aria-invalid', 'true');
+    sectorInput.focus();
+    showToast('Primero escribí en qué sector estás contando', 'error');
+    return;
+  }
+  if (!aplicarSector(sectorInput.value, { reabrir: false })) return;
+  if (conteo.abierto && conteo.abierto !== p && grillaModificada() &&
+      !confirm(`Tenés cantidades sin guardar de «${conteo.abierto.producto}». ¿Descartarlas y abrir otro artículo?`)) return;
+
+  conteo.abierto = p;
+  armarGrillaConteo(p);
+  $c('conteo-resultados').innerHTML = ''; // la lista vuelve a aparecer si se sigue escribiendo
+  const form = $c('conteo-producto');
+  form.classList.remove('hidden');
+  $c('cp-error').classList.add('hidden');
+  if (foco) {
+    form.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    form.querySelector('.cg-input')?.focus({ preventScroll: true });
+  }
+}
+
+// Filas = color (y tela, si hace falta para distinguir) · columnas = talles, en el orden de MTR.
+// Cada casillero se llena con lo ya contado en este sector.
+function armarGrillaConteo(p) {
+  const enSector = new Map(conteo.conteos.filter(c => c.sector === conteo.sector).map(c => [c.mtr_id, c]));
+  const combos = new Set();
+  let repetido = false;
+  p.variantes.forEach(v => {
+    const k = `${v.talle}\u0000${v.color}`;
+    if (combos.has(k)) repetido = true;
+    combos.add(k);
+  });
+  const filaDe = v => (repetido ? [v.color, v.tela || 'sin tela'].filter(Boolean).join(' · ') : (v.color || ''));
+  const talles = unicosEnOrden(p.variantes.map(v => v.talle || ''));
+  const filas = unicosEnOrden(p.variantes.map(filaDe));
+  const hayTalle = talles.some(Boolean);
+  const hayFila = filas.some(Boolean);
+  const celdas = new Map(p.variantes.map(v => [`${filaDe(v)}\u0000${v.talle || ''}`, v]));
+
+  const cabecera = `<thead><tr>
+      ${hayFila ? `<th scope="col">${repetido ? 'Color · tela' : 'Color'}</th>` : ''}
+      ${talles.map((t, i) => `<th scope="col" id="cg-t${i}">${hayTalle ? escaparHtml(t || '—') : 'Cantidad'}</th>`).join('')}
+    </tr></thead>`;
+  const cuerpo = filas.map((f, j) => `<tr>
+      ${hayFila ? `<th scope="row" id="cg-f${j}">${escaparHtml(f || '—')}</th>` : ''}
+      ${talles.map((t, i) => {
+        const v = celdas.get(`${f}\u0000${t}`);
+        if (!v) return '<td><span class="cg-nada" title="No existe en MTR">—</span></td>';
+        const previo = enSector.get(v.mtr_id);
+        const valor = previo ? String(previo.cantidad) : '';
+        return `<td><input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off"
+          enterkeyhint="next" class="cg-input${valor !== '' ? ' cg-lleno' : ''}" data-id="${escaparHtml(v.mtr_id)}"
+          data-inicial="${valor}" value="${valor}" title="${escaparHtml(textoVariante(v) || p.producto)}"
+          aria-labelledby="${hayFila ? `cg-f${j} ` : ''}cg-t${i}"></td>`;
+      }).join('')}
+    </tr>`).join('');
+  $c('cp-grilla').innerHTML = cabecera + `<tbody>${cuerpo}</tbody>`;
+  const inputs = $c('cp-grilla').querySelectorAll('.cg-input');
+  inputs[inputs.length - 1]?.setAttribute('enterkeyhint', 'done');
+
+  $c('cp-nombre').textContent = p.producto;
+  const telas = unirSinRepetir(p.variantes.map(v => v.tela));
+  const sinCorte = t => t.replace(/ /g, '\u00a0'); // que "Sector: Pasillo 1" no quede partido en dos líneas
+  $c('cp-detalle').textContent = [p.codigo && sinCorte(`Código ${p.codigo}`), telas.join(', '), sinCorte(`Sector: ${conteo.sector}`)]
+    .filter(Boolean).join(' · ');
+
+  // Lo mismo contado en otros sectores (al subir a MTR se suma todo)
+  const ids = new Set(p.variantes.map(v => v.mtr_id));
+  const otros = new Map();
+  conteo.conteos.forEach(c => {
+    if (ids.has(c.mtr_id) && c.sector !== conteo.sector) otros.set(c.sector, (otros.get(c.sector) || 0) + c.cantidad);
+  });
+  $c('cp-otros').textContent = otros.size
+    ? `También contado en: ${[...otros].map(([s, u]) => `${s} (${fmtNum(u)} u.)`).join(', ')}. ` +
+      'Al subir a MTR se suman todos los sectores.'
+    : '';
+  actualizarTotalGrilla();
+}
+
+function grillaModificada() {
+  return [...$c('cp-grilla').querySelectorAll('.cg-input')].some(i => i.value !== i.dataset.inicial);
+}
+
+function actualizarTotalGrilla() {
+  const llenos = [...$c('cp-grilla').querySelectorAll('.cg-input')].filter(i => i.value !== '');
+  const unidades = llenos.reduce((s, i) => s + (Number(i.value) || 0), 0);
+  $c('cp-total').textContent = llenos.length
+    ? `En este sector: ${fmtNum(unidades)} u. (${llenos.length} ${llenos.length === 1 ? 'casillero' : 'casilleros'})`
+    : 'Nada cargado todavía';
+}
+
+function cerrarProductoConteo({ forzar = false } = {}) {
+  if (!forzar && conteo.abierto && grillaModificada() &&
+      !confirm('Tenés cantidades sin guardar. ¿Descartarlas?')) return false;
+  conteo.abierto = null;
+  $c('conteo-producto').classList.add('hidden');
+  $c('cp-grilla').innerHTML = '';
+  return true;
+}
+
+function enfocarBuscadorConteo() {
+  const buscar = $c('conteo-buscar');
+  buscar.value = '';
+  renderResultadosConteo();
+  buscar.focus({ preventScroll: true });
+  buscar.closest('section')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
+
+async function guardarConteoProducto() {
+  const p = conteo.abierto;
+  const inv = conteo.inventario;
+  if (!p || !inv) return;
+  const sector = conteo.sector;
+  const inputs = [...$c('cp-grilla').querySelectorAll('.cg-input')];
+  const error = $c('cp-error');
+
+  inputs.forEach(i => i.removeAttribute('aria-invalid'));
+  const malos = inputs.filter(i => i.value !== '' && (!/^\d+$/.test(i.value) || Number(i.value) > CONTEO_MAX_CANTIDAD));
+  if (malos.length) {
+    malos.forEach(i => i.setAttribute('aria-invalid', 'true'));
+    error.textContent = `Revisá ${malos.length === 1 ? 'el casillero marcado' : 'los casilleros marcados'}: ` +
+      `va un número entero de 0 a ${fmtNum(CONTEO_MAX_CANTIDAD)}.`;
+    error.classList.remove('hidden');
+    malos[0].focus();
+    return;
+  }
+  error.classList.add('hidden');
+
+  // Vacío = no contado: si antes tenía cantidad, se borra. Si no cambió, no se manda.
+  const enSector = new Map(conteo.conteos.filter(c => c.sector === sector).map(c => [c.mtr_id, c]));
+  const guardar = [];
+  const borrar = [];
+  inputs.forEach(i => {
+    const previo = enSector.get(i.dataset.id);
+    if (i.value === '') { if (previo) borrar.push(previo); }
+    else if (!previo || previo.cantidad !== Number(i.value)) guardar.push({ mtr_id: i.dataset.id, cantidad: Number(i.value) });
+  });
+  if (!guardar.length && !borrar.length) {
+    cerrarProductoConteo({ forzar: true });
+    showToast('Sin cambios', 'info');
+    enfocarBuscadorConteo();
+    return;
+  }
+
+  // Borrar algo ya subido a MTR que no está contado en otro sector: MTR se queda con lo subido
+  const borrarSubidos = borrar.filter(seSubio);
+  const quedanEnMtr = borrarSubidos.filter(c => !conteo.conteos.some(o => o.mtr_id === c.mtr_id && o.sector !== sector));
+  if (quedanEnMtr.length && !confirm(
+    `Vaciaste ${quedanEnMtr.length === 1 ? 'un casillero que ya se subió' : `${quedanEnMtr.length} casilleros que ya se subieron`} ` +
+    'a MTR y no está contado en otro sector. MTR va a seguir con ese stock hasta que lo vuelvas a contar o lo ' +
+    'corrijas allá. ¿Borrar igual?')) return;
+
+  const btn = $c('cp-guardar');
+  btn.disabled = true;
+  btn.textContent = 'Guardando…';
+  try {
+    const guardados = await guardarConteos(inv.id, sector, guardar);
+    if (borrar.length) await borrarConteos(borrar.map(c => c.id));
+    if (borrarSubidos.length) {
+      // La base vuelve a dejar pendientes los otros sectores de esos artículos: se trae todo
+      conteo.conteos = await getConteosInventario(inv.id);
+    } else {
+      const borrados = new Set(borrar.map(c => c.id));
+      const porId = new Map(conteo.conteos.filter(c => !borrados.has(c.id)).map(c => [c.id, c]));
+      (guardados || []).forEach(c => porId.set(c.id, c));
+      conteo.conteos = [...porId.values()];
+    }
+    const unidades = inputs.reduce((s, i) => s + (Number(i.value) || 0), 0);
+    showToast(`Guardado: ${p.producto} · ${fmtNum(unidades)} u. en ${sector}`);
+    cerrarProductoConteo({ forzar: true });
+    renderResumenConteo();
+    renderListaSector();
+    enfocarBuscadorConteo();
+  } catch (err) {
+    console.error('[Conteo] Error al guardar:', err);
+    error.textContent = 'No se pudo guardar: ' + err.message;
+    error.classList.remove('hidden');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Guardar conteo';
+  }
+}
+
+/* ---------- Lo contado en el sector ---------- */
+
+function renderListaSector() {
+  const sector = conteo.sector;
+  const tbody = $c('conteo-lista');
+  $c('conteo-lista-titulo').textContent = sector ? `Contado en ${sector}` : 'Contado en el sector';
+  const filas = conteo.conteos.filter(c => c.sector === sector);
+
+  const grupos = new Map();
+  filas.forEach(c => {
+    const p = conteo.productoDeId.get(c.mtr_id) ||
+      { clave: '', codigo: '', producto: conteo.porId.get(c.mtr_id)?.producto || c.mtr_id, variantes: [] };
+    if (!grupos.has(p)) grupos.set(p, []);
+    grupos.get(p).push(c);
+  });
+  const lista = [...grupos].map(([p, cs]) => ({
+    p, cs,
+    unidades: sumaCantidades(cs),
+    pendiente: cs.some(c => !c.subido_en),
+    ultimo: cs.reduce((m, c) => (c.actualizado_en > m ? c.actualizado_en : m), '')
+  })).sort((a, b) => b.ultimo.localeCompare(a.ultimo));
+
+  $c('conteo-lista-sub').textContent = filas.length
+    ? `${plural(lista.length, 'producto', 'productos')} · ${plural(filas.length, 'artículo', 'artículos')} · ` +
+      plural(sumaCantidades(filas), 'unidad', 'unidades')
+    : '';
+
+  if (!lista.length) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; padding: 20px; color: var(--neutral);">${
+      sector ? 'Todavía no hay nada contado en este sector.' : 'Escribí un sector para empezar.'}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = lista.map(({ p, cs, unidades, pendiente }) => `
+    <tr>
+      <td class="cell-title">
+        <div><strong>${escaparHtml(p.producto)}</strong>
+          ${p.codigo ? `<span class="cl-variantes"> · ${escaparHtml(p.codigo)}</span>` : ''}</div>
+      </td>
+      <td data-label="Contado" class="cl-variantes">${cs.length} de ${p.variantes.length || cs.length}</td>
+      <td data-label="Unidades" style="font-weight: 600;">${fmtNum(unidades)}</td>
+      <td data-label="Estado"><span class="badge ${pendiente ? 'pendiente' : 'subido'}">${pendiente ? 'Falta subir' : 'Subido'}</span></td>
+      <td>${p.clave ? `<button type="button" class="btn-small info" data-clave="${escaparHtml(p.clave)}"
+        aria-label="Editar el conteo de ${escaparHtml(p.producto)}">Editar</button>` : ''}</td>
+    </tr>`).join('');
+}
+
+/* ---------- Inventario ---------- */
+
+async function empezarInventario(form) {
+  const input = form.querySelector('#conteo-nombre-inv');
+  const nombre = input.value.replace(/\s+/g, ' ').trim();
+  if (!nombre) {
+    input.setAttribute('aria-invalid', 'true');
+    input.focus();
+    return;
+  }
+  const btn = form.querySelector('button[type="submit"]');
+  btn.disabled = true;
+  try {
+    conteo.inventario = await crearInventario(nombre);
+    conteo.conteos = [];
+    renderConteo();
+    showToast('Inventario empezado. Escribí el sector y empezá a contar.');
+    $c('conteo-sector').focus();
+  } catch (err) {
+    if (/inventarios_uno_abierto|duplicate key/i.test(err.message)) {
+      showToast('Ya hay un inventario abierto: lo abro.', 'info');
+      await cargarConteo({ catalogo: false });
+    } else {
+      showToast('No se pudo empezar el inventario: ' + err.message, 'error');
+      btn.disabled = false;
+    }
+  }
+}
+
+async function terminarInventario() {
+  const inv = conteo.inventario;
+  if (!inv) return;
+  const pendientes = idsPendientesConteo().size;
+  const aviso = pendientes ? `\n\nOjo: hay ${pendientes} artículos contados que todavía no se subieron a MTR.` : '';
+  if (!confirm(`¿Terminar «${inv.nombre}»? Ya no se va a poder cargar en él y el próximo inventario empieza de cero.${aviso}`)) return;
+  try {
+    if (!await cerrarInventario(inv.id)) throw new Error('solo un administrador puede terminarlo');
+    cerrarProductoConteo({ forzar: true });
+    showToast('Inventario terminado');
+    await cargarConteo({ catalogo: false });
+  } catch (err) {
+    showToast('No se pudo terminar: ' + err.message, 'error');
+  }
+}
+
+/* ---------- Planilla de MTR ---------- */
+
+// Lee la planilla de MTR: { nombreHoja, columnaStockNuevo (letra), articulos, deposito }.
+// Cada artículo: { fila (n.º de fila en Excel), mtr_id, codigo, sku, producto, talle, color, tela,
+// stockActual, stockNuevo, lleva_stock }.
+function leerPlanillaMTR(buffer) {
+  const wb = XLSX.read(new Uint8Array(buffer), { type: 'array' });
+  const nombreHoja = wb.SheetNames.find(n => claveTexto(n) === 'stock') || wb.SheetNames[0];
+  const ws = wb.Sheets[nombreHoja];
+  if (!ws || !ws['!ref']) throw new Error('la planilla está vacía');
+  const rango = XLSX.utils.decode_range(ws['!ref']);
+
+  const cols = {};
+  for (let c = rango.s.c; c <= rango.e.c; c++) {
+    const titulo = claveTexto(ws[XLSX.utils.encode_cell({ r: rango.s.r, c })]?.v);
+    Object.entries(COLUMNAS_MTR).forEach(([campo, nombre]) => {
+      if (titulo === claveTexto(nombre) && cols[campo] === undefined) cols[campo] = c;
+    });
+  }
+  if (cols.id === undefined || cols.producto === undefined || cols.stockNuevo === undefined) {
+    throw new Error('no parece la planilla de MTR: faltan las columnas «ID», «Producto» o «Stock nuevo»');
+  }
+
+  const valor = (r, campo) => (cols[campo] === undefined ? null : ws[XLSX.utils.encode_cell({ r, c: cols[campo] })]?.v ?? null);
+  const texto = (r, campo) => {
+    const v = valor(r, campo);
+    return v === null || String(v).trim() === '' ? null : String(v).trim();
+  };
+  const articulos = [];
+  for (let r = rango.s.r + 1; r <= rango.e.r; r++) {
+    const id = texto(r, 'id');
+    if (!id) continue;
+    const actual = valor(r, 'stockActual');
+    const nuevo = valor(r, 'stockNuevo');
+    articulos.push({
+      fila: r + 1,
+      mtr_id: id,
+      codigo: texto(r, 'codigo'),
+      sku: texto(r, 'sku'),
+      producto: texto(r, 'producto') || id,
+      talle: texto(r, 'talle'),
+      color: texto(r, 'color'),
+      tela: texto(r, 'tela'),
+      stockActual: typeof actual === 'number' ? actual : null,
+      stockNuevo: typeof nuevo === 'number' ? nuevo : null,
+      // Las filas grises dicen "Se calcula de sus componentes" o "No lleva stock" en vez de un número
+      lleva_stock: cols.stockActual === undefined ? true : typeof actual === 'number'
+    });
+  }
+  if (!articulos.length) throw new Error('la planilla no tiene artículos');
+
+  // La hoja de instrucciones dice de qué depósito es: "Planilla del depósito: Depósito principal"
+  let deposito = null;
+  const hojaInst = wb.SheetNames.find(n => claveTexto(n).startsWith('instrucc'));
+  const a1 = hojaInst ? String(wb.Sheets[hojaInst]?.A1?.v ?? '') : '';
+  const m = /dep[oó]sito:\s*(.+)$/i.exec(a1);
+  if (m) deposito = m[1].trim();
+
+  return { nombreHoja, columnaStockNuevo: XLSX.utils.encode_col(cols.stockNuevo), articulos, deposito };
+}
+
+// Fila para el catálogo (tabla inventario_articulos)
+function filaCatalogo(a) {
+  return {
+    mtr_id: a.mtr_id, codigo: a.codigo, sku: a.sku, producto: a.producto,
+    talle: a.talle, color: a.color, tela: a.tela,
+    stock_mtr: a.stockActual === null ? null : Math.round(a.stockActual),
+    lleva_stock: a.lleva_stock,
+    orden: a.fila,
+    actualizado_en: new Date().toISOString()
+  };
+}
+
+// Ruta dentro del .xlsx (un zip) del XML de la hoja con ese nombre
+async function rutaHojaXlsx(zip, nombreHoja) {
+  const leer = async ruta => new DOMParser().parseFromString(await zip.file(ruta).async('string'), 'application/xml');
+  const libro = await leer('xl/workbook.xml');
+  const hoja = Array.from(libro.getElementsByTagNameNS('*', 'sheet')).find(s => s.getAttribute('name') === nombreHoja);
+  const rid = hoja?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+  const rels = await leer('xl/_rels/workbook.xml.rels');
+  const rel = Array.from(rels.getElementsByTagNameNS('*', 'Relationship')).find(r => r.getAttribute('Id') === rid);
+  const destino = rel?.getAttribute('Target');
+  if (!destino) throw new Error(`no se encontró la hoja «${nombreHoja}» dentro del archivo`);
+  return destino.startsWith('/') ? destino.slice(1) : 'xl/' + destino.replace(/^\.\//, '');
+}
+
+// Devuelve la misma planilla con «Stock nuevo» = valores.get(ID) en esas filas. Se toca solo
+// el número de esas celdas en el XML de la hoja (colores, protección e instrucciones quedan
+// iguales). valores: Map mtr_id → número.
+async function completarPlanillaMTR(buffer, planilla, valores) {
+  const zip = await JSZip.loadAsync(buffer);
+  const ruta = await rutaHojaXlsx(zip, planilla.nombreHoja);
+  let xml = await zip.file(ruta).async('string');
+
+  const col = planilla.columnaStockNuevo;
+  const porFila = new Map();
+  planilla.articulos.forEach(a => { if (valores.has(a.mtr_id)) porFila.set(a.fila, valores.get(a.mtr_id)); });
+
+  let estilo = '';   // el formato de la columna, para una celda que haya que agregar
+  const puestas = new Set();
+  const celda = (fila, s) => `<c r="${col}${fila}"${s ? ` s="${s}"` : ''}><v>${porFila.get(fila)}</v></c>`;
+  xml = xml.replace(new RegExp(`<c r="${col}(\\d+)"([^>]*?)(?:/>|>[\\s\\S]*?</c>)`, 'g'), (todo, n, attrs) => {
+    const s = /\ss="(\d+)"/.exec(attrs)?.[1] || '';
+    if (!estilo && Number(n) > 1) estilo = s;
+    const fila = Number(n);
+    if (!porFila.has(fila)) return todo;
+    puestas.add(fila);
+    return celda(fila, s);
+  });
+
+  // Fila que no tenía celda en esa columna: se agrega en su lugar (las celdas van por columna)
+  if (puestas.size < porFila.size) {
+    const colNum = XLSX.utils.decode_col(col);
+    xml = xml.replace(/<row r="(\d+)"([^>]*?)(\/>|>([\s\S]*?)<\/row>)/g, (todo, n, attrs, cierre, celdas) => {
+      const fila = Number(n);
+      if (!porFila.has(fila) || puestas.has(fila)) return todo;
+      puestas.add(fila);
+      const nueva = celda(fila, estilo);
+      if (cierre === '/>') return `<row r="${n}"${attrs}>${nueva}</row>`;
+      const despues = [...celdas.matchAll(/<c r="([A-Z]+)\d+"/g)].find(m => XLSX.utils.decode_col(m[1]) > colNum);
+      const contenido = despues
+        ? celdas.slice(0, despues.index) + nueva + celdas.slice(despues.index)
+        : celdas + nueva;
+      return `<row r="${n}"${attrs}>${contenido}</row>`;
+    });
+  }
+
+  zip.file(ruta, xml);
+  return zip.generateAsync({
+    type: 'blob',
+    compression: 'DEFLATE',
+    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  });
+}
+
+// Artículos con algo sin subir a MTR, con el total de todos sus sectores
+function articulosPendientesConteo() {
+  const pendientes = idsPendientesConteo();
+  const porArticulo = new Map();
+  conteo.conteos.forEach(c => {
+    if (!pendientes.has(c.mtr_id)) return;
+    if (!porArticulo.has(c.mtr_id)) porArticulo.set(c.mtr_id, []);
+    porArticulo.get(c.mtr_id).push(c);
+  });
+  return [...porArticulo].map(([mtr_id, filas]) => ({
+    mtr_id,
+    filas,
+    total: sumaCantidades(filas),
+    sectores: filas.map(f => ({ sector: f.sector, cantidad: f.cantidad }))
+      .sort((a, b) => a.sector.localeCompare(b.sector, 'es', { numeric: true })),
+    yaSubido: filas.length > 1 && filas.some(seSubio) // otro sector de este artículo ya está en MTR
+  }));
+}
+
+function prepararZonaPlanilla(zonaId, inputId, alElegir) {
+  const zona = $c(zonaId);
+  const input = $c(inputId);
+  input.addEventListener('change', () => {
+    const archivo = input.files[0];
+    input.value = ''; // así se puede volver a elegir el mismo archivo
+    if (archivo) alElegir(archivo);
+  });
+  zona.addEventListener('dragover', e => { e.preventDefault(); zona.classList.add('dragover'); });
+  zona.addEventListener('dragleave', () => zona.classList.remove('dragover'));
+  zona.addEventListener('drop', e => {
+    e.preventDefault();
+    zona.classList.remove('dragover');
+    const archivo = e.dataTransfer.files[0];
+    if (archivo) alElegir(archivo);
+  });
+}
+
+function mostrarEstadoPlanilla(zonaId, estadoId, textoId, texto) {
+  $c(zonaId).classList.toggle('hidden', !!texto);
+  $c(estadoId).classList.toggle('hidden', !texto);
+  if (texto) $c(textoId).textContent = texto;
+}
+
+async function cargarPlanillaCatalogo(archivo) {
+  const estado = texto => mostrarEstadoPlanilla('conteo-planilla-zona', 'conteo-planilla-estado', 'conteo-planilla-estado-texto', texto);
+  estado('Leyendo la planilla…');
+  try {
+    if (!/\.xlsx$/i.test(archivo.name)) throw new Error('tiene que ser el .xlsx que baja MTR');
+    const planilla = leerPlanillaMTR(await archivo.arrayBuffer());
+    estado(`Guardando ${fmtNum(planilla.articulos.length)} artículos…`);
+    await guardarCatalogoInventario(planilla.articulos.map(filaCatalogo));
+    usarCatalogo(await getCatalogoInventario());
+    closeModal('conteoPlanillaModal');
+    renderConteo();
+    if (conteo.abierto) armarGrillaConteo(conteo.productoPorClave.get(conteo.abierto.clave) || conteo.abierto);
+    showToast(`Planilla cargada: ${fmtNum(conteo.productos.length)} productos` +
+      (planilla.deposito ? ` del ${planilla.deposito}` : ''));
+  } catch (err) {
+    console.error('[Conteo] Planilla:', err);
+    showToast('No se pudo cargar la planilla: ' + err.message, 'error');
+  } finally {
+    estado('');
+  }
+}
+
+/* ---------- Excel para MTR ---------- */
+
+async function abrirExcelMTR() {
+  conteo.envio = null;
+  $c('cx-paso-planilla').classList.add('hidden');
+  $c('cx-resultado').classList.add('hidden');
+  $c('cx-intro').textContent = 'Trayendo lo último que se contó…';
+  openModal('conteoExcelModal');
+  try {
+    conteo.conteos = await getConteosInventario(conteo.inventario.id); // incluye lo que cargaron otros
+    renderResumenConteo();
+    renderListaSector();
+  } catch (err) {
+    $c('cx-intro').textContent = 'No se pudieron traer los conteos: ' + err.message;
+    return;
+  }
+  const pendientes = articulosPendientesConteo();
+  if (!pendientes.length) {
+    $c('cx-intro').textContent = 'No hay nada para subir: todo lo contado ya está en MTR. Cuando cuentes más artículos, volvé acá.';
+    return;
+  }
+  const sectores = unicosEnOrden(pendientes.flatMap(p => p.filas.filter(f => !f.subido_en).map(f => f.sector)));
+  $c('cx-intro').textContent = `Hay ${fmtNum(pendientes.length)} ${pendientes.length === 1 ? 'artículo' : 'artículos'} ` +
+    `para subir (${fmtNum(pendientes.reduce((s, p) => s + p.total, 0))} u.), de ${sectores.join(', ')}.`;
+  $c('cx-paso-planilla').classList.remove('hidden');
+}
+
+async function prepararExcelMTR(archivo) {
+  const estado = texto => mostrarEstadoPlanilla('conteo-excel-zona', 'conteo-excel-estado', 'conteo-excel-estado-texto', texto);
+  estado('Completando la planilla…');
+  try {
+    if (!/\.xlsx$/i.test(archivo.name)) throw new Error('tiene que ser el .xlsx que baja MTR');
+    const buffer = await archivo.arrayBuffer();
+    const planilla = leerPlanillaMTR(buffer);
+    const enPlanilla = new Map(planilla.articulos.map(a => [a.mtr_id, a]));
+
+    const cambios = [];
+    const faltan = [];
+    articulosPendientesConteo().forEach(p => {
+      const fila = enPlanilla.get(p.mtr_id);
+      if (!fila || !fila.lleva_stock) { faltan.push(p); return; }
+      const mtr = fila.stockActual ?? 0;
+      cambios.push({ ...p, art: conteo.porId.get(p.mtr_id) || fila, mtr, diferencia: p.total - mtr });
+    });
+    if (!cambios.length) throw new Error('ningún artículo contado está en esta planilla. ¿Es la de MTR del depósito que contaste?');
+
+    const valores = new Map(cambios.map(c => [c.mtr_id, c.total]));
+    const blob = await completarPlanillaMTR(buffer, planilla, valores);
+
+    // Control: se lee el archivo generado y tiene que tener exactamente lo esperado
+    const control = leerPlanillaMTR(await blob.arrayBuffer());
+    const original = new Map(planilla.articulos.map(a => [a.fila, a]));
+    const malos = control.articulos.filter(a => {
+      const esperado = valores.has(a.mtr_id) ? valores.get(a.mtr_id) : original.get(a.fila)?.stockNuevo ?? null;
+      return a.stockNuevo !== esperado || original.get(a.fila)?.mtr_id !== a.mtr_id;
+    });
+    if (malos.length || control.articulos.length !== planilla.articulos.length) {
+      throw new Error(`el control del archivo generado falló (${malos.length} filas distintas). No lo subas; avisá a sistemas.`);
+    }
+
+    // Último cambio que entró en el Excel: lo cargado después sigue pendiente (+1 ms por los microsegundos de la base)
+    const ultimo = Math.max(...cambios.flatMap(c => c.filas.map(f => Date.parse(f.actualizado_en))));
+    conteo.envio = {
+      cambios: cambios.sort((a, b) => Math.abs(b.diferencia) - Math.abs(a.diferencia)),
+      faltan,
+      blob,
+      hasta: new Date(ultimo + 1).toISOString(),
+      nombre: archivo.name.replace(/\.xlsx$/i, '') + '-con-conteo.xlsx',
+      deposito: planilla.deposito
+    };
+    renderEnvioMTR();
+
+    // De paso, el catálogo queda al día con esta planilla (stock de hoy y artículos nuevos)
+    guardarCatalogoInventario(planilla.articulos.map(filaCatalogo))
+      .then(() => getCatalogoInventario())
+      .then(usarCatalogo)
+      .catch(err => console.warn('[Conteo] No se actualizó el catálogo:', err.message));
+  } catch (err) {
+    console.error('[Conteo] Excel MTR:', err);
+    showToast('No se pudo armar el Excel: ' + err.message, 'error');
+  } finally {
+    estado('');
+  }
+}
+
+function renderEnvioMTR() {
+  const env = conteo.envio;
+  $c('cx-paso-planilla').classList.add('hidden');
+  $c('cx-resultado').classList.remove('hidden');
+  $c('cx-subir').classList.add('hidden');
+
+  $c('cx-deposito').innerHTML = env.deposito
+    ? `Planilla del <strong>${escaparHtml(env.deposito)}</strong>. Fijate que sea el depósito que contaste.`
+    : 'La planilla no dice de qué depósito es: fijate que sea la del depósito que contaste.';
+  const contado = env.cambios.reduce((s, c) => s + c.total, 0);
+  const mtr = env.cambios.reduce((s, c) => s + c.mtr, 0);
+  $c('cx-cambian').textContent = fmtNum(env.cambios.length);
+  $c('cx-contado').textContent = fmtNum(contado);
+  $c('cx-contado-desc').textContent = `MTR tenía ${fmtNum(mtr)}`;
+  $c('cx-diferencia').textContent = conSigno(contado - mtr);
+
+  const nombre = c => {
+    const p = conteo.productoDeId.get(c.mtr_id);
+    return escaparHtml(p?.producto || c.art.producto || c.mtr_id);
+  };
+  const avisos = [];
+  if (env.faltan.length) {
+    avisos.push(`<div class="cx-aviso"><strong>${env.faltan.length} ${env.faltan.length === 1 ? 'artículo contado no está' : 'artículos contados no están'} en esta planilla</strong>
+      No se suben y siguen pendientes: ${env.faltan.slice(0, 5).map(f => {
+        const a = conteo.porId.get(f.mtr_id);
+        return `${escaparHtml(a?.producto || f.mtr_id)}${a ? ` (${escaparHtml(textoVariante(a))})` : ''}`;
+      }).join(', ')}${env.faltan.length > 5 ? '…' : ''}. Puede ser un artículo dado de baja en MTR o la planilla de otro depósito.</div>`);
+  }
+  const sumados = env.cambios.filter(c => c.yaSubido);
+  if (sumados.length) {
+    avisos.push(`<div class="cx-aviso"><strong>${sumados.length} ${sumados.length === 1 ? 'artículo ya se había subido' : 'artículos ya se habían subido'} con otro sector</strong>
+      Van con el total de todos sus sectores. Si se vendieron entre un conteo y otro, revisalos:
+      ${sumados.slice(0, 5).map(nombre).join(', ')}${sumados.length > 5 ? '…' : ''}.</div>`);
+  }
+  $c('cx-avisos').innerHTML = avisos.join('');
+
+  $c('cx-cambios').innerHTML = env.cambios.map(c => {
+    const variante = textoVariante(c.art);
+    const p = conteo.productoDeId.get(c.mtr_id);
+    const detalle = [variante, p?.codigo || c.art.codigo].filter(Boolean).join(' · ');
+    const sectores = c.sectores.length > 1
+      ? `<span class="cx-detalle">${c.sectores.map(s => `${escaparHtml(s.sector)}: ${fmtNum(s.cantidad)}`).join(' + ')}</span>` : '';
+    const clase = c.diferencia > 0 ? 'dif-pos' : c.diferencia < 0 ? 'dif-neg' : '';
+    return `
+      <tr>
+        <td class="cell-title"><div><strong>${nombre(c)}</strong>
+          ${detalle ? `<span class="cx-detalle">${escaparHtml(detalle)}</span>` : ''}${sectores}</div></td>
+        <td data-label="MTR hoy">${fmtNum(c.mtr)}</td>
+        <td data-label="Contado" style="font-weight: 600;">${fmtNum(c.total)}</td>
+        <td data-label="Diferencia" class="${clase}">${c.diferencia === 0 ? 'Igual' : conSigno(c.diferencia)}</td>
+      </tr>`;
+  }).join('');
+}
+
+function descargarExcelMTR() {
+  const env = conteo.envio;
+  if (!env) return;
+  const url = URL.createObjectURL(env.blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = env.nombre;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  $c('cx-subir').classList.remove('hidden');
+  $c('cx-subir').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  showToast(`Descargado: ${env.nombre}. Ahora subilo en MTR.`);
+}
+
+async function marcarSubidoMTR() {
+  const env = conteo.envio;
+  if (!env) return;
+  const btn = $c('cx-marcar');
+  btn.disabled = true;
+  btn.textContent = 'Marcando…';
+  try {
+    await marcarConteosSubidos(conteo.inventario.id, env.cambios.map(c => c.mtr_id), env.hasta);
+    conteo.conteos = await getConteosInventario(conteo.inventario.id);
+    conteo.envio = null;
+    closeModal('conteoExcelModal');
+    renderResumenConteo();
+    renderListaSector();
+    showToast(`Listo: ${env.cambios.length === 1 ? '1 artículo quedó' : `${fmtNum(env.cambios.length)} artículos quedaron`} como subidos a MTR`);
+  } catch (err) {
+    showToast('No se pudo marcar como subido: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Ya lo apliqué en MTR';
+  }
+}
+
+/* ---------- Eventos (se conectan una sola vez) ---------- */
+
+function iniciarEventosConteo() {
+  if (conteo.eventos) return;
+  conteo.eventos = true;
+
+  $c('conteo-btn-planilla').addEventListener('click', () => openModal('conteoPlanillaModal'));
+  $c('conteo-btn-excel').addEventListener('click', abrirExcelMTR);
+  $c('conteo-btn-terminar').addEventListener('click', terminarInventario);
+  $c('conteo-btn-refrescar').addEventListener('click', () => cargarConteo({ catalogo: false }));
+
+  const vacio = $c('conteo-vacio');
+  vacio.addEventListener('click', e => {
+    if (e.target.closest('[data-accion="planilla"]')) openModal('conteoPlanillaModal');
+  });
+  vacio.addEventListener('submit', e => {
+    e.preventDefault();
+    empezarInventario(e.target);
+  });
+
+  $c('conteo-sectores').addEventListener('click', e => {
+    const chip = e.target.closest('.conteo-chip');
+    if (chip) aplicarSector(chip.dataset.sector);
+  });
+
+  const sector = $c('conteo-sector');
+  sector.addEventListener('input', () => {
+    sector.removeAttribute('aria-invalid');
+    actualizarBuscadorConteo();
+  });
+  sector.addEventListener('change', () => aplicarSector(sector.value));
+  sector.addEventListener('keydown', e => {
+    if (!esEnter(e)) return;
+    e.preventDefault();
+    if (sector.value.trim() && aplicarSector(sector.value)) $c('conteo-buscar').focus();
+  });
+
+  const buscar = $c('conteo-buscar');
+  const resultados = $c('conteo-resultados');
+  buscar.addEventListener('input', renderResultadosConteo);
+  buscar.addEventListener('keydown', e => {
+    if (esEnter(e)) {
+      e.preventDefault();
+      if (conteo.resultados[0]) abrirProductoConteo(conteo.resultados[0].clave);
+    } else if (e.key === 'ArrowDown') {
+      const primero = resultados.querySelector('.conteo-resultado');
+      if (primero) { e.preventDefault(); primero.focus(); }
+    }
+  });
+  resultados.addEventListener('click', e => {
+    const btn = e.target.closest('.conteo-resultado');
+    if (btn) abrirProductoConteo(btn.dataset.clave);
+  });
+  resultados.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const botones = [...resultados.querySelectorAll('.conteo-resultado')];
+    const i = botones.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp' && i === 0) buscar.focus();
+    else botones[Math.min(botones.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))].focus();
+  });
+
+  const form = $c('conteo-producto');
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    guardarConteoProducto();
+  });
+  form.addEventListener('input', e => {
+    const input = e.target.closest('.cg-input');
+    if (!input) return;
+    const limpio = input.value.replace(/\D/g, ''); // solo números
+    if (limpio !== input.value) input.value = limpio;
+    input.removeAttribute('aria-invalid');
+    input.classList.toggle('cg-lleno', input.value !== '');
+    actualizarTotalGrilla();
+  });
+  form.addEventListener('keydown', e => {
+    const input = e.target.closest('.cg-input');
+    if (!input || !esEnter(e)) return;
+    e.preventDefault();
+    const inputs = [...form.querySelectorAll('.cg-input')];
+    const siguiente = inputs[inputs.indexOf(input) + 1];
+    if (siguiente) siguiente.focus();
+    else form.requestSubmit();
+  });
+  // Al entrar a un casillero se selecciona lo que tiene: lo que se escribe lo reemplaza
+  form.addEventListener('focusin', e => {
+    if (e.target.classList?.contains('cg-input')) e.target.select();
+  });
+  $c('cp-cerrar').addEventListener('click', () => cerrarProductoConteo());
+  $c('cp-cancelar').addEventListener('click', () => cerrarProductoConteo());
+
+  $c('conteo-lista').addEventListener('click', e => {
+    const btn = e.target.closest('[data-clave]');
+    if (btn) abrirProductoConteo(btn.dataset.clave);
+  });
+
+  prepararZonaPlanilla('conteo-planilla-zona', 'conteo-planilla-input', cargarPlanillaCatalogo);
+  prepararZonaPlanilla('conteo-excel-zona', 'conteo-excel-input', prepararExcelMTR);
+  $c('cx-otra').addEventListener('click', () => {
+    conteo.envio = null;
+    $c('cx-resultado').classList.add('hidden');
+    $c('cx-paso-planilla').classList.remove('hidden');
+  });
+  $c('cx-descargar').addEventListener('click', descargarExcelMTR);
+  $c('cx-marcar').addEventListener('click', marcarSubidoMTR);
+
+  // Avisar antes de cerrar la página con cantidades sin guardar
+  window.addEventListener('beforeunload', e => {
+    if (conteo.abierto && grillaModificada()) e.preventDefault();
+  });
+}
 
 async function initDashboard() {
   initHistorial();

@@ -357,3 +357,91 @@ async function truncateStockMovimientos() {
     headers: { 'Prefer': '' }
   });
 }
+
+// ─────────────────────────────────────────────
+// CONTEO DE INVENTARIO (vista "Conteo")
+// Tablas: inventarios, inventario_articulos (catálogo de MTR), inventario_conteos.
+// Ver supabase/migrations/20261215_inventario_conteo.sql
+// ─────────────────────────────────────────────
+
+// Trae todas las filas de una consulta, de a páginas: Supabase corta cada respuesta
+// en un máximo de filas (1000 por defecto). El endpoint tiene que traer un "order".
+async function sbFetchTodo(endpoint, tam = 1000) {
+  const sep = endpoint.includes('?') ? '&' : '?';
+  const todo = [];
+  for (let desde = 0; ; ) {
+    const filas = await sbFetch(`${endpoint}${sep}limit=${tam}&offset=${desde}`, { method: 'GET' });
+    if (!filas.length) return todo;
+    todo.push(...filas);
+    desde += filas.length;
+  }
+}
+
+// El inventario abierto (hay uno solo a la vez) o null
+async function getInventarioAbierto() {
+  const rows = await sbFetch('inventarios?cerrado_en=is.null&order=creado_en.desc&limit=1', { method: 'GET' });
+  return rows[0] || null;
+}
+
+async function crearInventario(nombre) {
+  const rows = await sbFetch('inventarios', { method: 'POST', body: JSON.stringify({ nombre }) });
+  return Array.isArray(rows) ? rows[0] : rows;
+}
+
+// Solo el admin (lo exige la base): si RLS no lo deja, no da error y devuelve [].
+async function cerrarInventario(id) {
+  const rows = await sbFetch(`inventarios?id=eq.${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ cerrado_en: new Date().toISOString() })
+  });
+  return Array.isArray(rows) && rows.length > 0;
+}
+
+// Catálogo completo de MTR (kits incluidos, marcados con lleva_stock = false)
+async function getCatalogoInventario() {
+  return sbFetchTodo('inventario_articulos?select=mtr_id,codigo,sku,producto,talle,color,tela,stock_mtr,lleva_stock,orden,actualizado_en&order=orden.asc,mtr_id.asc');
+}
+
+// Alta o actualización del catálogo con las filas de la planilla de MTR (por ID)
+// (de a lotes, varios a la vez: la planilla tiene más de 3000 filas)
+async function guardarCatalogoInventario(articulos, tamLote = 500) {
+  const lotes = [];
+  for (let i = 0; i < articulos.length; i += tamLote) lotes.push(articulos.slice(i, i + tamLote));
+  await Promise.all(lotes.map(lote => sbFetch('inventario_articulos?on_conflict=mtr_id', {
+    method: 'POST',
+    headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify(lote)
+  })));
+}
+
+async function getConteosInventario(inventarioId) {
+  return sbFetchTodo(`inventario_conteos?inventario_id=eq.${encodeURIComponent(inventarioId)}` +
+    '&select=id,mtr_id,sector,cantidad,creado_por,actualizado_en,subido_en,subido_cantidad&order=id.asc');
+}
+
+// Guarda lo contado de varios artículos en un sector. Si el artículo ya tenía un
+// conteo en ese sector, se reemplaza (no se suma). filas: [{ mtr_id, cantidad }]
+async function guardarConteos(inventarioId, sector, filas) {
+  if (!filas.length) return [];
+  return sbFetch('inventario_conteos?on_conflict=inventario_id,mtr_id,sector', {
+    method: 'POST',
+    headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
+    body: JSON.stringify(filas.map(f => ({
+      inventario_id: inventarioId, mtr_id: f.mtr_id, sector, cantidad: f.cantidad
+    })))
+  });
+}
+
+async function borrarConteos(ids) {
+  if (!ids.length) return [];
+  return sbFetch(`inventario_conteos?id=in.(${ids.map(encodeURIComponent).join(',')})`, { method: 'DELETE' });
+}
+
+// Marca como subidos a MTR los conteos de esos artículos cambiados hasta "hasta"
+// (ISO). Lo cargado o editado después sigue pendiente. Devuelve cuántos marcó.
+async function marcarConteosSubidos(inventarioId, mtrIds, hasta) {
+  return sbFetch('rpc/inventario_marcar_subidos', {
+    method: 'POST',
+    body: JSON.stringify({ p_inventario: inventarioId, p_mtr_ids: mtrIds, p_hasta: hasta })
+  });
+}
