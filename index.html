@@ -9,7 +9,7 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css?v=10">
+  <link rel="stylesheet" href="style.css?v=11">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -480,8 +480,12 @@
             <h3 style="margin: 0;" id="conteo-lista-titulo">Contado en el sector</h3>
             <p class="section-sub" id="conteo-lista-sub"></p>
           </div>
-          <button type="button" class="btn-secondary" id="conteo-btn-refrescar" title="Traer lo último que cargaron"
-            aria-label="Refrescar conteos">🔄</button>
+          <div class="conteo-lista-acciones">
+            <!-- Pasa todo lo del sector a otro nombre (app.js, «Cambiar el nombre de un sector») -->
+            <button type="button" class="btn-secondary hidden" id="conteo-btn-sector">Cambiar nombre</button>
+            <button type="button" class="btn-secondary" id="conteo-btn-refrescar" title="Traer lo último que cargaron"
+              aria-label="Refrescar conteos">🔄</button>
+          </div>
         </div>
         <div class="table-container">
           <table class="data-table table-cards conteo-tabla">
@@ -949,6 +953,28 @@
     </div>
   </div>
 
+  <!-- Modal: Cambiar el nombre de un sector (o juntarlo con otro) -->
+  <div id="conteoSectorModal" class="modal" role="dialog" aria-labelledby="conteoSectorTitle" aria-modal="true">
+    <div class="modal-content">
+      <span class="close" onclick="closeModal('conteoSectorModal')" role="button" aria-label="Cerrar modal">&times;</span>
+      <h2 id="conteoSectorTitle">Cambiar el nombre del sector</h2>
+      <p id="cs-intro"></p>
+      <form id="cs-form" novalidate>
+        <div class="form-group">
+          <label for="cs-nombre">Nombre nuevo</label>
+          <input type="text" id="cs-nombre" list="lista-sectores-conteo" maxlength="40" required autocomplete="off"
+            autocorrect="off" spellcheck="false" enterkeyhint="done" aria-describedby="cs-aviso">
+          <small class="campo-ayuda" id="cs-aviso" aria-live="polite"></small>
+        </div>
+        <p class="campo-error hidden" id="cs-error" role="alert"></p>
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" id="cs-cancelar">Cancelar</button>
+          <button type="submit" class="btn-primary" id="cs-guardar">Cambiar nombre</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Modal: Cargar lo contado que mandaron por WhatsApp (app.js, «Cargar desde WhatsApp») -->
   <div id="conteoWspModal" class="modal" role="dialog" aria-labelledby="conteoWspTitle" aria-modal="true">
     <div class="modal-content conteo-excel-modal">
@@ -1020,8 +1046,8 @@
   <!-- Notificaciones Toast -->
   <div id="toast-container" aria-live="polite"></div>
 
-  <script src="supabase.js?v=10"></script>
-  <script src="app.js?v=15"></script>
+  <script src="supabase.js?v=11"></script>
+  <script src="app.js?v=16"></script>
 </body>
 
 </html>

@@ -290,6 +290,14 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
       quedan sin cantidad, así que no se cargan sin revisar («2xl» = talle 2XL; MTR tiene «OUTMANC10KGPVC» y
       «OUTMANC10KGPVC-1»). Las palabras de color que también son de un nombre («Pollera **Lima**»,
       «Chaleco **Negro** Hombre») desempatan sin decidir solas.
+  - **Cambiar el nombre de un sector** (botón «Cambiar nombre» en «Contado en …»; sección «Cambiar
+    el nombre de un sector» de `app.js`; migración `20261216_inventario_cambiar_sector.sql`). Pasa todo
+    lo contado en el sector a otro nombre, por ejemplo si se cargó en el que no era. Si el sector
+    nuevo ya existe, se juntan y el artículo que está en los dos queda una vez, sumado. Lo hace la
+    función `inventario_cambiar_sector` de una sola vez. Como el total de cada artículo no cambia,
+    **no** lo deja pendiente de subir a MTR ni le cambia la fecha de conteo: la función avisa a los
+    triggers con la marca de transacción `inventario.mover_sector`. Al juntar, queda subido solo si
+    las dos partes lo estaban, con la fecha más reciente.
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
     `permiso_stock`); terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).

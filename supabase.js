@@ -438,6 +438,16 @@ async function guardarConteosVarios(inventarioId, filas) {
   });
 }
 
+// Pasa todo lo contado en un sector a otro nombre; si ese sector ya existe se juntan y los
+// artículos repetidos se suman. No los deja pendientes de subir (migración 20261216).
+// Devuelve { movidos, sumados }.
+async function cambiarSectorConteos(inventarioId, de, a) {
+  return sbFetch('rpc/inventario_cambiar_sector', {
+    method: 'POST',
+    body: JSON.stringify({ p_inventario: inventarioId, p_de: de, p_a: a })
+  });
+}
+
 async function borrarConteos(ids) {
   if (!ids.length) return [];
   return sbFetch(`inventario_conteos?id=in.(${ids.map(encodeURIComponent).join(',')})`, { method: 'DELETE' });

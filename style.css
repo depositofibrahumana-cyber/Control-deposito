@@ -2666,3 +2666,19 @@ html:has(#conteo-producto:not(.hidden)),
   .cw-entrada { grid-template-columns: 1fr; gap: var(--space-3); }
   .cw-cant { width: 64px; }
 }
+
+/* Acciones de «Contado en …»: cambiar el nombre del sector y refrescar */
+.conteo-lista-acciones { display: flex; gap: var(--space-2); align-items: center; }
+
+/* Botones deshabilitados: que se note que todavía no se pueden apretar */
+.btn-primary:disabled,
+.btn-primary:disabled:hover,
+.btn-secondary:disabled,
+.btn-secondary:disabled:hover {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+.btn-primary:disabled:hover { background: var(--primary); }
+.btn-secondary:disabled:hover { background: transparent; border-color: var(--border); }

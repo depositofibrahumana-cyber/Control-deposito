@@ -2700,6 +2700,7 @@ function renderListaSector() {
     ultimo: cs.reduce((m, c) => (c.actualizado_en > m ? c.actualizado_en : m), '')
   })).sort((a, b) => b.ultimo.localeCompare(a.ultimo));
 
+  $c('conteo-btn-sector').classList.toggle('hidden', !filas.length);
   $c('conteo-lista-sub').textContent = filas.length
     ? `${plural(lista.length, 'producto', 'productos')} · ${plural(filas.length, 'artículo', 'artículos')} · ` +
       plural(sumaCantidades(filas), 'unidad', 'unidades')
@@ -2722,6 +2723,90 @@ function renderListaSector() {
       <td>${p.clave ? `<button type="button" class="btn-small info" data-clave="${escaparHtml(p.clave)}"
         aria-label="Editar el conteo de ${escaparHtml(p.producto)}">Editar</button>` : ''}</td>
     </tr>`).join('');
+}
+
+/* ---------- Cambiar el nombre de un sector ----------
+  Pasa todo lo contado en el sector a otro nombre (por ejemplo, si se cargó en el sector que no
+  era). Si el sector nuevo ya existe, se juntan y los artículos repetidos se suman. Lo hace la base
+  de una vez (inventario_cambiar_sector), sin dejarlos pendientes de subir: el total no cambia. */
+
+function abrirCambioSector() {
+  const sector = conteo.sector;
+  if (!sector || !conteo.conteos.some(c => c.sector === sector)) return;
+  if (conteo.abierto && grillaModificada()) {
+    showToast('Primero guardá o cancelá el artículo que tenés abierto', 'error');
+    return;
+  }
+  $c('cs-intro').textContent = `Todo lo contado en «${sector}» pasa al nombre nuevo. Si ese sector ya existe, se juntan.`;
+  const input = $c('cs-nombre');
+  input.value = sector;
+  input.removeAttribute('aria-invalid');
+  $c('cs-error').classList.add('hidden');
+  actualizarAvisoSector();
+  openModal('conteoSectorModal');
+  input.focus();
+  input.select();
+}
+
+// El nombre nuevo, escrito como un sector que ya existe si es el mismo («pasillo 2» → «Pasillo 2»).
+// El sector actual no cuenta: así se puede corregir cómo está escrito («pasillo 1» → «Pasillo 1»).
+function destinoCambioSector() {
+  const otros = resumenPorSector().map(s => s.sector).filter(s => s !== conteo.sector);
+  return canonizar($c('cs-nombre').value, otros).slice(0, 40);
+}
+
+function actualizarAvisoSector() {
+  const de = conteo.sector;
+  const a = destinoCambioSector();
+  const aviso = $c('cs-aviso');
+  const btn = $c('cs-guardar');
+  const delSector = conteo.conteos.filter(c => c.sector === de);
+  btn.disabled = !a || a === de;
+  if (!a) {
+    aviso.textContent = 'Escribí el nombre nuevo.';
+    return;
+  }
+  if (a === de) {
+    aviso.textContent = 'Es el mismo nombre.';
+    return;
+  }
+  const enDestino = new Set(conteo.conteos.filter(c => c.sector === a).map(c => c.mtr_id));
+  const repetidos = delSector.filter(c => enDestino.has(c.mtr_id)).length;
+  aviso.textContent = enDestino.size
+    ? `«${a}» ya existe: se juntan.` + (repetidos ? ` ${plural(repetidos, 'artículo está', 'artículos están')} en los dos y se suman.` : '')
+    : `Pasan ${plural(delSector.length, 'artículo', 'artículos')} (${fmtNum(sumaCantidades(delSector))} u.) a «${a}».`;
+}
+
+async function guardarCambioSector(e) {
+  e.preventDefault();
+  const inv = conteo.inventario;
+  const de = conteo.sector;
+  const a = destinoCambioSector();
+  if (!inv || !a || a === de) return;
+  const btn = $c('cs-guardar');
+  const error = $c('cs-error');
+  btn.disabled = true;
+  btn.textContent = 'Cambiando…';
+  error.classList.add('hidden');
+  try {
+    const r = await cambiarSectorConteos(inv.id, de, a);
+    conteo.conteos = await getConteosInventario(inv.id);
+    closeModal('conteoSectorModal');
+    aplicarSector(a); // queda a la vista el sector con su nombre nuevo
+    renderResumenConteo();
+    renderListaSector();
+    showToast(`Listo: lo de «${de}» ahora está en «${a}»` +
+      (r?.sumados ? ` (${plural(r.sumados, 'artículo sumado', 'artículos sumados')})` : ''));
+  } catch (err) {
+    console.error('[Conteo] Error al cambiar el sector:', err);
+    error.textContent = /inventario_cambiar_sector|PGRST202|Could not find the function/i.test(err.message)
+      ? 'Falta instalar el cambio en Supabase (migración 20261216_inventario_cambiar_sector.sql).'
+      : 'No se pudo cambiar el nombre: ' + err.message;
+    error.classList.remove('hidden');
+  } finally {
+    btn.textContent = 'Cambiar nombre';
+    actualizarAvisoSector();
+  }
 }
 
 /* ---------- Inventario ---------- */
@@ -4902,6 +4987,13 @@ function iniciarEventosConteo() {
     }
   });
   $c('conteo-btn-refrescar').addEventListener('click', () => cargarConteo({ catalogo: false }));
+  $c('conteo-btn-sector').addEventListener('click', abrirCambioSector);
+  $c('cs-form').addEventListener('submit', guardarCambioSector);
+  $c('cs-nombre').addEventListener('input', () => {
+    $c('cs-error').classList.add('hidden');
+    actualizarAvisoSector();
+  });
+  $c('cs-cancelar').addEventListener('click', () => closeModal('conteoSectorModal'));
 
   const vacio = $c('conteo-vacio');
   vacio.addEventListener('click', e => {
