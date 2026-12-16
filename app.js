@@ -3681,10 +3681,14 @@ const WSP = {
   // Palabras que no dicen nada del artículo
   relleno: conjuntoWsp('de del la el los las lo y e o en con sin para por un una unos unas hay son quedan ' +
     'queda tengo tenemos talle talles color colores cant cantidad cantidades stock conteo contado contados ' +
-    'aca ahi mas otro otros otra otras unico unica'),
+    'aca ahi mas otro otros otra otras unico unica sueltas sueltos cada'),
   cantidad: conjuntoWsp('x u un uni unid unids unidad unidades ud uds pza pzas pieza piezas par pares'),
   marcaTalle: conjuntoWsp('t tl tal talle'),
   marcaCodigo: conjuntoWsp('cod codigo art articulo ref sku nro numero'),
+  outlet: conjuntoWsp('outlet oulet outet outlt out'),
+  // «6 cajas de 500»: se multiplica
+  envase: conjuntoWsp('caja cajas cj cjs bulto bultos pack packs paquete paquetes bolsa bolsas blister blisters ' +
+    'fardo fardos display displays'),
   sector: conjuntoWsp('sector pasillo estanteria estante gondola zona ubicacion modulo perchero mesa isla columna'),
   resumen: conjuntoWsp('total totales subtotal'),
   sistema: conjuntoWsp('omitido omitida omitidos eliminado elimino cifrados editado adjunto'),
@@ -3804,7 +3808,7 @@ function raizColor(w, ix) {
 }
 
 const esRellenoWsp = w => WSP.relleno.has(w) || WSP.cantidad.has(w) || WSP.marcaCodigo.has(w) ||
-  WSP.marcaTalle.has(w) || WSP.unidadPeso.has(w) || w.length < 2;
+  WSP.marcaTalle.has(w) || WSP.unidadPeso.has(w) || WSP.envase.has(w) || w.length < 2;
 
 // Palabra que puede ser parte del nombre de un artículo (no es color, talle ni relleno)
 const palabraDeNombreWsp = (w, ix) => w.length >= 3 && !esRellenoWsp(w) && !WSP.sector.has(w) &&
@@ -3868,12 +3872,34 @@ function palabrasDeTokens(tk) {
   return palabras;
 }
 
+// ¿Alguna palabra es un talle o color de la prenda que el artículo de fitness no tiene? («226 negro s 3»)
+function encajaWsp(productos, t, ix) {
+  return productos.some(p => {
+    const d = ix.datos.get(p);
+    return d.talles.has(normTalle(t.v)) || d.colores.some(c => c.palabras.includes(raizColor(t.v, ix)));
+  });
+}
+const prefiereRopaWsp = (tokens, ropa, fitness, ix) =>
+  tokens.some(t => t.tipo === 'pal' && encajaWsp(ropa, t, ix) && !encajaWsp(fitness, t, ix));
+
 /* Busca códigos de artículo: hasta 4 palabras seguidas («fit 0439 1» = FIT0439-1). Un número solo
    («226») es código si abre el renglón o viene después de «cod»; después de un talle o de una «x»
-   es una cantidad («m 226», «x 226»). */
-function buscarCodigosWsp(tk, et, ix) {
+   es una cantidad («m 226», «x 226»).
+   Lo que se cuenta es de fitness: un número que abre el renglón («396», «0396 - 6») es FIT0396 sin
+   escribir «fit»; si el renglón dice «outlet», OUTFIT0396. Un número solo en el renglón es la cantidad
+   del artículo de arriba si todavía no tiene una (esperaCantidad); si ya la tiene, es otro código. Si el número también es un código de ropa
+   (226 = Top Miami), gana fitness salvo que el renglón traiga un talle o color que solo tiene la prenda. */
+function buscarCodigosWsp(tk, et, ix, { esperaCantidad = false } = {}) {
   const palabras = palabrasDeTokens(tk);
   const hayNumDespues = i => tk.some((t, j) => j > i && t.tipo === 'num' && !et[j]);
+  const outlet = tk.some(t => t.tipo === 'pal' && WSP.outlet.has(t.v));
+  const prefijos = outlet ? ['OUTFIT', 'OUFIT', 'O'] : ['FIT'];
+  // ¿El número abre el renglón? (antes solo puede haber «outlet», «fit», «cod»…) y no es «6 cajas», «500 u.»
+  const abreRenglon = (desde, hasta) => tk.slice(0, desde).every(t => t.tipo === 'sep' ||
+      WSP.outlet.has(t.v) || WSP.marcaCodigo.has(t.v) || t.v === 'fit') &&
+    !(tk[hasta + 1]?.tipo === 'pal' && tk[hasta + 1].v !== 'x' && (WSP.cantidad.has(tk[hasta + 1].v) ||
+      WSP.envase.has(tk[hasta + 1].v) || WSP.unidadPeso.has(tk[hasta + 1].v))) &&
+    (hayNumDespues(hasta) || !esperaCantidad); // «300» solo, debajo de un artículo sin cantidad, es su cantidad
   let hayProducto = false;
   for (let k = 0; k < palabras.length; k++) {
     if (!palabras[k]) continue;
@@ -3885,7 +3911,19 @@ function buscarCodigosWsp(tk, et, ix) {
       const runs = tk.slice(desde, hasta + 1);
       if (!runs.some(t => t.tipo === 'num')) continue; // todos los códigos tienen números
       const clave = runs.map(t => parteCodigo(t.v)).join('·');
-      const productos = ix.porCodigo.get(clave);
+      let productos = ix.porCodigo.get(clave);
+      if (runs[0].tipo === 'num' && !hayProducto && abreRenglon(desde, hasta)) {
+        const deFitness = prefijos.map(pre => ix.porCodigo.get(`${pre}·${clave}`)).find(Boolean);
+        if (deFitness && (outlet || !productos || !prefiereRopaWsp(tk.slice(hasta + 1), productos, deFitness, ix))) {
+          // Si el número también es de una prenda, queda como alternativa: los renglones de abajo pueden
+          // traer su talle o color («226» / «Avellana» / «S: 1»)
+          et[desde] = { tipo: 'producto', productos: deFitness, fuente: 'codigo', alternativa: outlet ? null : productos || null };
+          for (let i = desde + 1; i <= hasta; i++) et[i] = { tipo: 'parte' };
+          hayProducto = true;
+          k += largo - 1;
+          break;
+        }
+      }
       const kit = !productos && ix.kits.get(clave);
       if (!productos && !kit) continue;
       if (runs.length === 1) { // un número solo: ¿código o cantidad?
@@ -3898,6 +3936,7 @@ function buscarCodigosWsp(tk, et, ix) {
         else if (previo?.tipo === 'pal' && (ix.tallesTodos.has(tras) || WSP.cantidad.has(previo.v) ||
           WSP.marcaTalle.has(previo.v))) continue;
         else if (alFinal && previo?.tipo === 'pal' && ix.vocabColor.has(raizColor(previo.v, ix))) continue; // «negro 240»
+        else if (esperaCantidad && !previo && alFinal) continue; // «1167» y abajo «226»: es la cantidad
         else if (hayProducto && !(previo && previo.tipo !== 'pal' && tk[hasta + 1]?.tipo === 'pal' && hayNumDespues(hasta))) continue;
       }
       et[desde] = kit ? { tipo: 'kit', nombre: kit } : { tipo: 'producto', productos, fuente: 'codigo' };
@@ -4061,10 +4100,60 @@ function leerColorWsp(tk, i, datos, ix) {
   return null;
 }
 
+/* Cajas: «6 cajas de 500 unidades» = 3.000, «8 cajas x 100», «500 u x 6 cajas», «6x500».
+   La cantidad queda con la cuenta, para mostrarla en la revisión. «6 cajas» sin decir cuántas trae
+   cada una queda sin cantidad, para que la escriban. */
+function leerCajasWsp(tk, et) {
+  const libre = i => tk[i]?.tipo === 'num' && !et[i];
+  const esPal = (i, conjunto) => tk[i]?.tipo === 'pal' && conjunto.has(tk[i].v);
+  const POR = conjuntoWsp('de x por con c');
+  const saltear = (i, conjunto) => { // salta palabras de unión y separadores («de», «x», «:», «(»)
+    while (tk[i] && ((tk[i].tipo === 'pal' && conjunto.has(tk[i].v)) || (tk[i].tipo === 'sep' && ':(-'.includes(tk[i].v)))) i++;
+    return i;
+  };
+  const marcar = (desde, hasta, cant) => {
+    for (let j = desde; j <= hasta; j++) et[j] = { tipo: 'parte' };
+    et[desde] = { tipo: 'cant', ...cant };
+  };
+  const plural = (n, i) => `${fmtNum(n)} ${tk[i].v}`; // «6 cajas», como lo escribieron
+  for (let i = 0; i < tk.length; i++) {
+    if (!libre(i)) continue;
+    const n = Number(tk[i].v);
+    if (esPal(i + 1, WSP.envase)) {
+      const k = saltear(i + 2, POR);
+      if (libre(k)) { // «6 cajas de 500»
+        const m = Number(tk[k].v);
+        marcar(i, k, { n: n * m, calculo: `${plural(n, i + 1)} × ${fmtNum(m)}` });
+        i = k;
+      } else { // «6 cajas»: falta cuántas trae cada una
+        marcar(i, i + 1, { n: null, aviso: `Dice «${plural(n, i + 1)}»: escribí cuántas unidades son en total` });
+        i += 1;
+      }
+      continue;
+    }
+    // «500 u x 6 cajas», «500 unidades por 6 cajas»
+    let j = i + 1;
+    if (esPal(j, WSP.cantidad) && tk[j].v !== 'x') j++;
+    if (esPal(j, conjuntoWsp('x por')) && libre(j + 1) && esPal(j + 2, WSP.envase)) {
+      const m = Number(tk[j + 1].v);
+      marcar(i, j + 2, { n: n * m, calculo: `${plural(m, j + 2)} × ${fmtNum(n)}` });
+      i = j + 2;
+      continue;
+    }
+    // «6x500», «6 x 500»: dos números con una «x» en el medio
+    if (esPal(i + 1, conjuntoWsp('x')) && libre(i + 2) && !libre(i + 3)) {
+      const m = Number(tk[i + 2].v);
+      marcar(i, i + 2, { n: n * m, calculo: `${fmtNum(n)} × ${fmtNum(m)}` });
+      i += 2;
+    }
+  }
+}
+
 /* Lee un renglón. Devuelve lo que encontró en orden: artículo, color, talle y cantidades, más las
    palabras que no entendió. ctx = artículo (y color) que viene del renglón anterior. */
 function analizarRenglonWsp(tk, ctx, ix) {
   const et = tk.map(t => (t.tipo === 'sep' ? { tipo: 'sep' } : null));
+  let cambioArticulo = null;
   // «m/c», «m/cta», «m/larga»: manga corta o larga (es parte del nombre, no el talle M)
   tk.forEach((t, i) => {
     if (t.v === 'm' && tk[i + 1]?.v === '/' && /^(c|cta|corta|l|lar|larga)$/.test(tk[i + 2]?.v || '')) {
@@ -4072,7 +4161,7 @@ function analizarRenglonWsp(tk, ctx, ix) {
       if (tk[i + 2].v.length === 1) et[i + 2] = { tipo: 'parte' }; // «cta», «larga» quedan para buscar el nombre
     }
   });
-  buscarCodigosWsp(tk, et, ix);
+  buscarCodigosWsp(tk, et, ix, { esperaCantidad: !!ctx?.productos && !ctx.usado });
   // ¿Un código que no está en el catálogo? «9999 negro m 3», «fit9999 2»: no es una cantidad
   let codigoDesconocido = '';
   if (!et.some(e => e?.tipo === 'producto' || e?.tipo === 'kit')) {
@@ -4085,7 +4174,8 @@ function analizarRenglonWsp(tk, ctx, ix) {
       return runs.some(t => t.tipo === 'num') && !ix.tallesTodos.has(normTalle(letras)) && !WSP.cantidad.has(letras) &&
         !WSP.marcaTalle.has(letras) && !WSP.unidadPeso.has(letras) && !WSP.unidadTalle[letras];
     };
-    const primera = palabras[0];
+    const primera = palabras.find(p => !(tk[p.desde].tipo === 'pal' && p.desde === p.hasta &&
+      (WSP.outlet.has(tk[p.desde].v) || WSP.marcaCodigo.has(tk[p.desde].v) || tk[p.desde].v === 'fit')));
     const numeroInicial = primera && primera.desde === primera.hasta && tk[primera.desde].tipo === 'num' &&
       tk[primera.desde].v.length >= 3 && tk.some((t, i) => i > primera.hasta && t.tipo === 'num');
     const raro = numeroInicial ? primera : palabras.find(esCodigo);
@@ -4152,6 +4242,11 @@ function analizarRenglonWsp(tk, ctx, ix) {
   // Color y talle, con el artículo que rige en cada punto del renglón (lo escrito antes del
   // artículo, «negro 1167 m 3», va con ese artículo si no viene uno del renglón anterior)
   const primerProducto = et.findIndex(e => e?.tipo === 'producto');
+  // «226» se leyó como FIT0226, pero este renglón trae un talle o color que solo tiene la prenda 226
+  if (primerProducto < 0 && ctx?.alternativa && prefiereRopaWsp(tk, ctx.alternativa, ctx.productos, ix)) {
+    cambioArticulo = ctx.alternativa;
+    ctx = { ...ctx, productos: ctx.alternativa, alternativa: null };
+  }
   const cantAntes = tk.some((t, i) => i < primerProducto && t.tipo === 'num' && !et[i]);
   let productos = (primerProducto >= 0 && (!ctx || !cantAntes)) ? et[primerProducto].productos : (ctx?.productos || null);
   for (let i = 0; i < tk.length; i++) {
@@ -4182,23 +4277,28 @@ function analizarRenglonWsp(tk, ctx, ix) {
     }
   }
 
+  leerCajasWsp(tk, et);
+
   // Cantidades: los números que quedan («3+2» = 5)
   for (let i = 0; i < tk.length; i++) {
-    if (et[i] || tk[i].tipo !== 'num') continue;
-    let n = Number(tk[i].v);
+    const deCajas = et[i]?.tipo === 'cant';
+    if (!deCajas && (et[i] || tk[i].tipo !== 'num')) continue;
+    const cant = deCajas ? { ...et[i] } : { tipo: 'cant', n: Number(tk[i].v) };
     let j = i;
-    while (tk[j + 1]?.v === '+' && tk[j + 2]?.tipo === 'num' && !et[j + 2]) {
-      n += Number(tk[j + 2].v);
+    while (j < tk.length && (et[j + 1]?.tipo === 'parte' && j + 1 > i && deCajas)) j++; // fin de «6 cajas de 500»
+    while (cant.n !== null && tk[j + 1]?.v === '+' && tk[j + 2]?.tipo === 'num' && !et[j + 2]) {
+      cant.n += Number(tk[j + 2].v);
+      if (cant.calculo) cant.calculo += ` + ${fmtNum(Number(tk[j + 2].v))}`;
       et[j + 1] = et[j + 2] = { tipo: 'parte' };
       j += 2;
     }
-    et[i] = { tipo: 'cant', n };
+    et[i] = cant;
   }
 
   const sobran = tk.filter((t, i) => !et[i] && t.tipo === 'pal' && !esRellenoWsp(t.v) && !WSP.sector.has(t.v)).map(t => t.v);
   const secuencia = et.map((e, i) => (e && ['producto', 'kit', 'color', 'talle', 'cant'].includes(e.tipo) ? { ...e, i } : null))
     .filter(Boolean);
-  return { secuencia, sobran, codigoDesconocido };
+  return { secuencia, sobran, codigoDesconocido, cambioArticulo };
 }
 
 /* Arma los artículos de un renglón ya leído. Dos formas de escribir:
@@ -4208,7 +4308,9 @@ function emisionesWsp(secuencia, ctx) {
   // Tramos: lo que va antes del primer artículo del renglón sigue con el del renglón anterior
   const tramos = [{ productos: ctx?.productos || null, desdeCtx: true, items: [] }];
   secuencia.forEach(e => {
-    if (e.tipo === 'producto' || e.tipo === 'kit') tramos.push({ productos: e.productos || null, kit: e.nombre, desdeCtx: false, items: [] });
+    if (e.tipo === 'producto' || e.tipo === 'kit') {
+      tramos.push({ productos: e.productos || null, alternativa: e.alternativa || null, kit: e.nombre, desdeCtx: false, items: [] });
+    }
     else tramos[tramos.length - 1].items.push(e);
   });
   const [primero, ...resto] = tramos;
@@ -4255,9 +4357,9 @@ function emisionesWsp(secuencia, ctx) {
             if (items[j].tipo === 'color') { c = otro ? unirColoresWsp(c, items[j]) : items[j]; otro = true; }
             if (items[j].tipo === 'talle') t = items[j];
           }
-          salida.push({ color: c, talle: t || talle, n: e.n });
+          salida.push({ color: c, talle: t || talle, n: e.n, calculo: e.calculo, aviso: e.aviso });
         } else {
-          salida.push({ color, talle, n: e.n });
+          salida.push({ color, talle, n: e.n, calculo: e.calculo, aviso: e.aviso });
           talle = null;
           colorDelRenglon = false;
         }
@@ -4271,8 +4373,9 @@ function emisionesWsp(secuencia, ctx) {
 }
 
 // Resuelve qué artículo de MTR es: filtra las variantes por talle y color
-function itemWsp({ productos, color, talle, n }, base) {
-  const item = { ...base, productos, cantidad: n ?? null, variante: null, candidatos: [], motivo: '' };
+function itemWsp({ productos, color, talle, n, calculo, aviso }, base) {
+  const item = { ...base, productos, cantidad: n ?? null, calculo: calculo || '', avisoCantidad: aviso || '',
+    variante: null, candidatos: [], motivo: '' };
   const nombre = productos.length === 1 ? (productos[0].codigo || productos[0].producto) : 'Ese artículo';
   let posibles = productos.flatMap(p => p.variantes);
   const porTalle = v => talle?.t && normTalle(v.talle) === talle.t;
@@ -4386,7 +4489,8 @@ function leerMensajeWsp(texto, sectorBase) {
       }
     }
 
-    const { secuencia, sobran, codigoDesconocido } = analizarRenglonWsp(tk, ctx?.productos ? ctx : null, ix);
+    const { secuencia, sobran, codigoDesconocido, cambioArticulo } = analizarRenglonWsp(tk, ctx?.productos ? ctx : null, ix);
+    if (cambioArticulo) ctx = { ...ctx, productos: cambioArticulo, alternativa: null };
     const hayProducto = secuencia.some(e => e.tipo === 'producto');
     const hayCant = secuencia.some(e => e.tipo === 'cant');
     const kit = secuencia.find(e => e.tipo === 'kit');
@@ -4403,7 +4507,9 @@ function leerMensajeWsp(texto, sectorBase) {
       cerrarCtx();
       ctx = { fallido: renglon };
       items.push({ ...conBase, clave: `${base.clave}#x`, productos: [], cantidad: null, variante: null, candidatos: [],
-        motivo: `No hay ningún artículo con el código «${codigoDesconocido}» en la planilla de MTR` });
+        motivo: `No hay ningún artículo con el código «${codigoDesconocido}»` +
+          (/^\d+$/.test(codigoDesconocido) ? ` (ni «${tk.some(t => WSP.outlet.has(t.v)) ? 'OUTFIT' : 'FIT'}` +
+            `${codigoDesconocido.replace(/^0+(?=\d)/, '').padStart(4, '0')}»)` : '') + ' en la planilla de MTR' });
       return;
     }
     // Sin artículo en el renglón y con palabras que parecen el nombre de otro («calsa zurik negra m 3»):
@@ -4433,8 +4539,8 @@ function leerMensajeWsp(texto, sectorBase) {
       }
       if (!tramo.desdeCtx) { // artículo nuevo
         cerrarCtx();
-        ctx = { productos: tramo.productos, color: null, talle: null, usado: false, renglon, texto: linea,
-          sector, clave: `${base.clave}#${t}` };
+        ctx = { productos: tramo.productos, alternativa: tramo.alternativa, color: null, talle: null, usado: false,
+          renglon, texto: linea, sector, clave: `${base.clave}#${t}` };
       } else if (!tramo.hayCant) { // «Negro» solo: cambia el color de lo que sigue
         const cambiaColor = tramo.color && ctx.color && !mismoAtributoWsp(tramo.color, ctx.color);
         const cambiaTalle = tramo.talle && ctx.talle && !mismoAtributoWsp(tramo.talle, ctx.talle);
@@ -4504,7 +4610,7 @@ function ajustarWsp(item, cambio) {
 function estadoItemWsp(item) {
   if (!item.variante) return { ok: false, problema: item.motivo || 'Elegí el artículo' };
   const t = item.cantidadTexto.trim();
-  if (t === '') return { ok: false, problema: 'Falta la cantidad' };
+  if (t === '') return { ok: false, problema: item.avisoCantidad || 'Falta la cantidad' };
   if (!/^\d+$/.test(t) || Number(t) > CONTEO_MAX_CANTIDAD) {
     return { ok: false, problema: `La cantidad va entera, de 0 a ${fmtNum(CONTEO_MAX_CANTIDAD)}` };
   }
@@ -4618,13 +4724,14 @@ function actualizarRevisionWsp() {
     check.disabled = !est.ok;
     check.checked = est.ok && item.incluir;
 
-    let nota = '';
+    // La cuenta de las cajas, mientras la cantidad siga siendo la calculada
+    let nota = item.calculo && item.cantidadTexto === String(item.cantidad) ? `${item.calculo} = ${fmtNum(item.cantidad)} u.` : '';
     if (est.ok && item.incluir) {
       const clave = claveSectorArticulo(item.sector, item.variante.mtr_id);
       const total = totales.get(clave);
       const previo = previos.get(clave);
       const repetido = total.renglones.length > 1;
-      if (repetido) nota = `Está ${total.renglones.length} veces: se suman (${fmtNum(total.cantidad)})`;
+      if (repetido) nota += `${nota ? '. ' : ''}Está ${total.renglones.length} veces: se suman (${fmtNum(total.cantidad)})`;
       if (previo) {
         const queda = sumar ? previo.cantidad + total.cantidad : total.cantidad;
         nota += `${nota ? '. ' : ''}` + (queda === previo.cantidad ? `Ya tenía ${fmtNum(queda)}: no cambia`

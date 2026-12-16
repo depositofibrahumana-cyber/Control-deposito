@@ -262,7 +262,17 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     externos), contra el catálogo: código («1167», «fit 170», «O1167B», SKU «5005-S-ROSA») o nombre
     («calza zurich», con errores de tipeo), color («negra» = Negro, «gris topo», «bco»), talle («xxl» =
     2XL, «12 oz», «talle 2») y cantidad, en cualquier orden («s 3 m 4», «3s 2m», «S:3 M:4 negro»,
-    «x 4», «3+2»). Saca el encabezado que agrega WhatsApp al copiar varios mensajes. Un renglón sin
+    «x 4», «3+2»). Saca el encabezado que agrega WhatsApp al copiar varios mensajes.
+    - **Lo que se cuenta es de fitness:** un número que abre el renglón es un código FIT sin escribir
+      «fit» («396», «0396 - 6» = FIT0396); si el renglón dice «outlet»/«oulet», OUTFIT0396 (o el O…
+      de ropa outlet). 16 números son también de ropa (226–244 tops, 301 medias, 402 boxer): gana
+      fitness, salvo que el renglón (o los de abajo, en columna) traiga un talle o color que solo tiene
+      la prenda («226 negro s 3» = Top Miami). Con una palabra antes del número («medias 301») no se
+      toma como fitness. Un número solo en un renglón es la cantidad del artículo de arriba si todavía
+      no tiene una; si ya la tiene, es otro código.
+    - **Cajas:** «6 cajas de 500 unidades» = 3.000 («8 cajas x 100», «500 u x 6 cajas», «6x500»,
+      «100 cajas de 12 + 5 sueltas»). La revisión muestra la cuenta. «6 cajas» sin decir cuántas trae
+      cada una queda sin cantidad, para escribirla. Un renglón sin
     artículo sigue con el del renglón anterior (formato en columna), pero no entre mensajes de personas
     distintas ni después de un renglón que no se reconoció. «Sector 3», «Pasillo 2:» cambian el sector
     de lo que sigue; si no dice, va al sector del campo. Ignora saludos, «Total…» y avisos de WhatsApp.
@@ -273,8 +283,9 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
       en el mensaje se suma. Si ya estaba contado en ese sector se elige **Reemplazar** (como a mano) o
       **Sumar** (dos personas por partes). Todo se graba en un solo pedido (`guardarConteosVarios`);
       lo que no cambia no se manda (no vuelve a quedar pendiente de subir).
-    - Probado con la planilla real (3.217 artículos × 7 formas de escribirlos, unos 22.000 renglones):
-      lo que no se puede decidir queda como duda. Solo un renglón fue a otro artículo, con un código
+    - Probado con la planilla real (3.217 artículos × 8 formas de escribirlos más los 630 de fitness sin
+      «fit», unos 26.000 renglones): lo que no se puede decidir queda como duda. Además de «301» solo, que
+      va a FIT0301 a propósito, solo un renglón fue a otro artículo, con un código
       raro escrito partido («O 819/A02» leído como 819); otros cuatro se leen distinto de lo esperado pero
       quedan sin cantidad, así que no se cargan sin revisar («2xl» = talle 2XL; MTR tiene «OUTMANC10KGPVC» y
       «OUTMANC10KGPVC-1»). Las palabras de color que también son de un nombre («Pollera **Lima**»,
