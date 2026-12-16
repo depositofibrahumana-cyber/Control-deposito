@@ -475,6 +475,10 @@ async function llamarMTR(accion, datos = {}) {
   if (res.status === 404 && !data?.ok && (data?.code === 'NOT_FOUND' || !data?.error)) {
     throw Object.assign(new Error('La conexión con MTR todavía no está instalada en Supabase (función mtr-stock).'), { codigo: 'sin_funcion' });
   }
+  if (res.status === 401 && data?.ok !== false) {
+    // Lo corta Supabase antes de llegar a la función: la sesión venció o no es válida
+    throw Object.assign(new Error('Tu sesión venció. Volvé a iniciar sesión y probá de nuevo.'), { codigo: 'sesion_vencida' });
+  }
   if (!res.ok || data?.ok === false) {
     throw Object.assign(new Error(data?.message || data?.msg || `Error ${res.status} en la conexión con MTR`),
       { codigo: data?.error || `http_${res.status}` });

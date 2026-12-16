@@ -3174,6 +3174,49 @@ function indiceCatalogoMTR(productos) {
   return { variantes, sinVariantes };
 }
 
+// Partes del nombre que MTR le da a una variante ("M · Negro con fucsia" → m, negro con fucsia).
+// Se corta por «·» y «|» y, aparte, también por «/», «,» y « - », por si un color los usa.
+const textoComparable = t => normalizarBusqueda(t).replace(/\s+/g, ' ').trim();
+function partesEtiqueta(etiqueta) {
+  const s = String(etiqueta ?? '');
+  return new Set([/\s*[·|]\s*/, /\s*[·|/,]\s*|\s+-\s+/].flatMap(re => s.split(re)).map(textoComparable).filter(Boolean));
+}
+
+// ¿La variante de MTR es el mismo talle y color que la fila de la planilla? (si MTR no dice nada, no se puede controlar)
+function etiquetaCoincide(art, etiqueta) {
+  const partes = partesEtiqueta(etiqueta);
+  if (!partes.size) return true;
+  return [art?.talle, art?.color].map(textoComparable).filter(Boolean).every(t => partes.has(t));
+}
+
+// Dónde está en MTR un artículo de la planilla. motivo = por qué no se puede usar (null = está bien):
+// el ID tiene que existir y ser del mismo código, talle y color.
+function buscarEnMtr(art, indice) {
+  const api = idApiMTR(art?.mtr_id);
+  const enMtr = api?.variante_id ? indice.variantes.get(api.variante_id)
+    : api?.producto_id ? indice.sinVariantes.get(api.producto_id) : null;
+  if (!enMtr) return { api, enMtr: null, motivo: 'no está en MTR con ese ID' };
+  const codigoMtr = api.variante_id ? enMtr.producto?.codigo : enMtr.codigo;
+  if (art?.codigo && codigoMtr && codigoComparable(art.codigo) !== codigoComparable(codigoMtr)) {
+    return { api, enMtr, motivo: `en MTR ese ID es del código ${codigoMtr}` };
+  }
+  if (api.variante_id && !etiquetaCoincide(art, enMtr.etiqueta)) {
+    return { api, enMtr, motivo: `en MTR ese ID es «${enMtr.etiqueta}»` };
+  }
+  return { api, enMtr, motivo: null };
+}
+
+// Cuántos artículos de la planilla coinciden con MTR (mismo ID, código, talle y color)
+function coincidenciaCatalogoMTR(indice) {
+  const articulos = conteo.catalogo.filter(a => a.lleva_stock);
+  const fallas = [];
+  articulos.forEach(a => {
+    const r = buscarEnMtr(a, indice);
+    if (r.motivo) fallas.push({ art: a, motivo: r.motivo });
+  });
+  return { total: articulos.length, ok: articulos.length - fallas.length, fallas };
+}
+
 // "Entrega de pedido −2 · Ajuste +1"
 const resumenMovidos = movs => {
   const porTipo = new Map();
@@ -3199,16 +3242,9 @@ function calcularSubidaMTR({ pendientes, indice, movimientos, propios, descontar
   const noEncontrados = [];
   pendientes.forEach(p => {
     const art = conteo.porId.get(p.mtr_id);
-    const api = idApiMTR(p.mtr_id);
-    const enMtr = api?.variante_id ? indice.variantes.get(api.variante_id)
-      : api?.producto_id ? indice.sinVariantes.get(api.producto_id) : null;
-    const codigoMtr = api?.variante_id ? enMtr?.producto?.codigo : enMtr?.codigo;
-    if (!enMtr) {
-      noEncontrados.push({ ...p, art, motivo: 'no está en MTR con ese ID' });
-      return;
-    }
-    if (art?.codigo && codigoMtr && codigoComparable(art.codigo) !== codigoComparable(codigoMtr)) {
-      noEncontrados.push({ ...p, art, motivo: `en MTR ese ID es del código ${codigoMtr}` });
+    const { api, enMtr, motivo } = buscarEnMtr(art || { mtr_id: p.mtr_id }, indice);
+    if (motivo) {
+      noEncontrados.push({ ...p, art, motivo });
       return;
     }
     const tiempos = p.filas.map(f => Date.parse(f.actualizado_en));
@@ -3249,6 +3285,8 @@ const AYUDA_ERRORES_MTR = {
   expired: 'El token de MTR venció. Generá uno nuevo en MTR y cargalo en Supabase.',
   inactive: 'El token de MTR está revocado. Generá uno nuevo en MTR y cargalo en Supabase.',
   sin_permiso: 'Subir a MTR es solo para administradores.',
+  ids_distintos: 'Los IDs de la planilla no se corresponden con los de la API de MTR. Avisá a sistemas.',
+  sesion_vencida: 'Volvé a iniciar sesión en la web.',
   rate_limit: 'MTR pidió esperar un momento entre llamadas. Probá de nuevo en un minuto.'
 };
 
@@ -3336,6 +3374,16 @@ async function prepararSubidaMTR() {
       conteo.mtr.catalogoEn = Date.now();
     }
 
+    // ¿Los IDs de la planilla son los de MTR? Se mide sobre todo el catálogo: si la mayoría no
+    // coincide en código, talle y color, algo está mal en la correspondencia y no se sube nada.
+    const coincidencia = coincidenciaCatalogoMTR(conteo.mtr.catalogo);
+    if (coincidencia.total >= 20 && coincidencia.ok / coincidencia.total < 0.8) {
+      const ejemplos = coincidencia.fallas.slice(0, 3)
+        .map(f => `${f.art.mtr_id} ${f.art.producto} ${textoVariante(f.art)} (${f.motivo})`).join('; ');
+      throw errorConCodigo('ids_distintos', `Solo ${fmtNum(coincidencia.ok)} de ${fmtNum(coincidencia.total)} artículos ` +
+        `de la planilla coinciden con MTR (mismo ID, código, talle y color). Por ejemplo: ${ejemplos}.`);
+    }
+
     mostrarPasoMTR('cargando', 'Trayendo lo que se movió en MTR desde que contaste…');
     const primero = Math.min(...pendientes.flatMap(p => p.filas.map(f => Date.parse(f.actualizado_en))));
     // Un día antes, por las dudas con la zona horaria: después se filtra por la hora exacta
@@ -3384,6 +3432,7 @@ async function prepararSubidaMTR() {
       noEncontrados,
       depositoId,
       deposito: depositos.find(d => d.deposito_id === depositoId)?.nombre || '',
+      coincidencia,
       descontar: $c('cm-descontar').checked,
       incompleto: movs.completo === false,
       hasta: new Date(ultimo + 1).toISOString(),
@@ -3406,6 +3455,12 @@ function renderSubidaMTR() {
   const iguales = grupo('igual');
   const cambian = [...grupo('cambia'), ...tiendas];
   const validos = sub.items.filter(i => destinoSubidaMTR(i) !== 'error');
+
+  const co = sub.coincidencia;
+  $c('cm-catalogo').textContent = co.ok === co.total
+    ? `Planilla y MTR coinciden: los ${fmtNum(co.total)} artículos tienen el mismo ID, código, talle y color.`
+    : `Planilla y MTR: coinciden ${fmtNum(co.ok)} de ${fmtNum(co.total)} artículos. Los que no coinciden no se suben ` +
+      `(por ejemplo ${co.fallas.slice(0, 2).map(f => `${f.art.producto} ${textoVariante(f.art)}: ${f.motivo}`).join('; ')}).`;
 
   $c('cm-cambian').textContent = fmtNum(cambian.length);
   $c('cm-cambian-desc').textContent = iguales.length

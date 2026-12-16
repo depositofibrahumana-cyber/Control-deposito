@@ -238,15 +238,18 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     `app.js`, Edge Function `mtr-stock`, migración `20261215b_inventario_ajustes_mtr.sql`). Reemplaza
     al Excel cuando está instalada; el Excel queda de respaldo y es lo que ven los que no son admin.
     El ID de la planilla se traduce al de la API (`V1485` → `variante_id` 1485, `P880` →
-    `producto_id` 880) y se confirma con el código del artículo. **Queda** = contado + lo que se
+    `producto_id` 880) y se confirma con el código del artículo y con el talle y color del nombre de
+    la variante en MTR («M · Negro»; `buscarEnMtr`). Se mide sobre todo el catálogo
+    (`coincidenciaCatalogoMTR`): si coincide menos del 80 %, frena sin tocar MTR. **Queda** = contado + lo que se
     movió en MTR después del último conteo del artículo (ventas y entregas restan; sin los ajustes
     propios, que se excluyen por `movimiento_id` y por token). MTR prueba el ajuste (`dry_run`) y se
     muestra la revisión; al aplicar se manda la **diferencia** contra lo que MTR tenía en la prueba.
     Esto resuelve las ventas entre el conteo y la subida (el Excel las pisa). Ver
     `supabase/functions/mtr-stock/DEPLOY.md`. API: https://app.mtrpymes.com.ar/docs/api.
-    **Pendiente (15/12/2026):** crear el token en MTR, cargarlo en Supabase, correr la migración e
-    instalar la función. Todavía no se probó contra MTR de verdad (solo con MTR simulado): en el
-    primer uso, confirmar que los IDs `V…`/`P…` de la planilla son los de la API.
+    **Instalado el 15/12/2026:** token en Supabase (`MTR_API_TOKEN`), migración corrida y función
+    desplegada (mismo SHA-256 que el repo). **Pendiente:** la primera prueba con un admin y datos
+    reales (hasta ahí solo se probó con MTR simulado y desde afuera): abrir «Subir a MTR» y revisar
+    el renglón de coincidencia del catálogo, «MTR ahora» y el depósito antes de aplicar.
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
     `permiso_stock`); terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).

@@ -59,10 +59,17 @@ En la web, con un usuario admin: **Conteo → «Subir a MTR»**. La primera pant
 
 Lo que conviene mirar la primera vez:
 
-- Que los artículos aparezcan: la web traduce el ID de la planilla al de la API (`V1485` →
-  `variante_id` 1485, `P880` → `producto_id` 880) y confirma que el código del artículo coincida. Si
-  muchos no aparecen, frena y avisa: habría que revisar cómo se corresponden.
+- El renglón «Planilla y MTR coinciden…»: la web traduce el ID de la planilla al de la API (`V1485`
+  → `variante_id` 1485, `P880` → `producto_id` 880) y controla **todo el catálogo**: que el ID
+  exista, que sea del mismo código y que el nombre de la variante en MTR («M · Negro») tenga el
+  mismo talle y color. Lo que no coincide no se sube; si coincide menos del 80 % del catálogo,
+  frena antes de probar nada en MTR.
 - Que «MTR ahora» sea el stock que muestra MTR y que el depósito sea el correcto.
+
+**Instalado el 15/12/2026:** migración corrida (permisos probados con rollback), secreto
+`MTR_API_TOKEN` cargado y función subida (el código desplegado coincide por SHA-256 con el del
+repo; Verify JWT prendido). Probado desde afuera: sin sesión o con token falso → 401; con la clave
+pública sin usuario → 403. Falta la primera prueba con un usuario admin y datos reales.
 
 ---
 

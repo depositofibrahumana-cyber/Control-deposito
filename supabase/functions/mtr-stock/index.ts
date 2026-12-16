@@ -21,7 +21,18 @@
 const MTR_API = (Deno.env.get("MTR_API_URL") || "https://app.mtrpymes.com.ar").replace(/\/+$/, "") +
   "/api/public";
 const SB_URL = Deno.env.get("SUPABASE_URL") ?? "";
-const SB_ANON = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+// La clave pública del proyecto: la vieja (anon, que Supabase marca como deprecated) o, si ya no
+// está, la primera de las nuevas (publishable). Con el token del usuario, la base aplica sus permisos.
+const SB_ANON = Deno.env.get("SUPABASE_ANON_KEY") || primeraClavePublica();
+
+function primeraClavePublica(): string {
+  try {
+    const claves = JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") ?? "{}");
+    return String(Object.values(claves)[0] ?? "");
+  } catch {
+    return "";
+  }
+}
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
