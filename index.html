@@ -9,7 +9,7 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="stylesheet" href="style.css?v=10">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -424,7 +424,11 @@
 
       <!-- 2. Contar: sector + artículo + grilla de talles y colores -->
       <section class="nivel-urgencia hidden" id="conteo-contar" aria-labelledby="conteo-contar-titulo">
-        <h3 id="conteo-contar-titulo">Contar</h3>
+        <div class="section-head">
+          <h3 style="margin: 0;" id="conteo-contar-titulo">Contar</h3>
+          <!-- Lo que mandan por WhatsApp: se pega, se revisa y se carga (app.js, «Cargar desde WhatsApp») -->
+          <button type="button" class="btn-secondary" id="conteo-btn-wsp">Pegar de WhatsApp</button>
+        </div>
         <datalist id="lista-sectores-conteo"></datalist>
         <search class="conteo-busqueda">
           <div class="form-group">
@@ -945,11 +949,78 @@
     </div>
   </div>
 
+  <!-- Modal: Cargar lo contado que mandaron por WhatsApp (app.js, «Cargar desde WhatsApp») -->
+  <div id="conteoWspModal" class="modal" role="dialog" aria-labelledby="conteoWspTitle" aria-modal="true">
+    <div class="modal-content conteo-excel-modal">
+      <span class="close" onclick="closeModal('conteoWspModal')" role="button" aria-label="Cerrar modal">&times;</span>
+      <h2 id="conteoWspTitle">Cargar desde WhatsApp</h2>
+      <p>Pegá el mensaje tal como lo mandaron (pueden ser varios juntos). En cada renglón se busca el código o el
+        nombre, el color, el talle y la cantidad. No se carga nada hasta que lo revises.</p>
+
+      <div class="cw-entrada">
+        <div class="form-group">
+          <label for="cw-texto">Mensaje</label>
+          <textarea id="cw-texto" class="input-modern" rows="6" autocomplete="off" autocorrect="off"
+            autocapitalize="none" spellcheck="false" aria-describedby="cw-texto-ayuda"
+            placeholder="1167 negro S 3 M 4&#10;Calza Zurich gris: s2 m5&#10;FIT0222 x 2"></textarea>
+          <small class="campo-ayuda" id="cw-texto-ayuda">Como lo escribieron. Un renglón sin artículo sigue con el de
+            arriba («Negro» y abajo «S 3», «M 4»).</small>
+        </div>
+        <div class="form-group">
+          <label for="cw-sector">Sector</label>
+          <input type="text" id="cw-sector" list="lista-sectores-conteo" maxlength="40" autocomplete="off"
+            autocorrect="off" spellcheck="false" placeholder="Ej: Pasillo 1" aria-describedby="cw-sector-ayuda">
+          <small class="campo-ayuda" id="cw-sector-ayuda">Dónde contaron. Si el mensaje dice «Sector …» o
+            «Pasillo …», lo que sigue va a ese.</small>
+        </div>
+      </div>
+
+      <div id="cw-revision" class="hidden">
+        <p class="cw-resumen" id="cw-resumen" role="status"></p>
+        <div id="cw-avisos" class="cx-avisos"></div>
+        <div class="table-container cx-tabla cw-tabla-wrap">
+          <table class="data-table table-cards cw-tabla">
+            <thead>
+              <tr>
+                <th>Artículo</th>
+                <th>Cantidad</th>
+                <th>Cargar</th>
+              </tr>
+            </thead>
+            <tbody id="cw-filas"></tbody>
+          </table>
+        </div>
+        <details class="cw-ignorados hidden" id="cw-ignorados">
+          <summary id="cw-ignorados-titulo"></summary>
+          <ul id="cw-ignorados-lista"></ul>
+        </details>
+        <fieldset class="cw-modo hidden" id="cw-modo">
+          <legend>Si el artículo ya estaba contado en ese sector</legend>
+          <label class="cm-check">
+            <input type="radio" name="cw-modo" value="reemplazar" checked>
+            <span>Reemplazar <small>Queda lo que dice el mensaje, como al cargarlo a mano.</small></span>
+          </label>
+          <label class="cm-check">
+            <input type="radio" name="cw-modo" value="sumar">
+            <span>Sumar <small>Si dos personas contaron el mismo sector por partes. Ojo: si pegás dos veces el mismo
+              mensaje, se suma dos veces.</small></span>
+          </label>
+        </fieldset>
+      </div>
+
+      <p class="campo-error hidden" id="cw-error" role="alert"></p>
+      <div class="form-actions">
+        <button type="button" class="btn-secondary" id="cw-cancelar">Cancelar</button>
+        <button type="button" class="btn-primary" id="cw-cargar" disabled>Cargar</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Notificaciones Toast -->
   <div id="toast-container" aria-live="polite"></div>
 
-  <script src="supabase.js?v=9"></script>
-  <script src="app.js?v=13"></script>
+  <script src="supabase.js?v=10"></script>
+  <script src="app.js?v=14"></script>
 </body>
 
 </html>

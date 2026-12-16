@@ -422,12 +422,18 @@ async function getConteosInventario(inventarioId) {
 // Guarda lo contado de varios artículos en un sector. Si el artículo ya tenía un
 // conteo en ese sector, se reemplaza (no se suma). filas: [{ mtr_id, cantidad }]
 async function guardarConteos(inventarioId, sector, filas) {
+  return guardarConteosVarios(inventarioId, filas.map(f => ({ ...f, sector })));
+}
+
+// Lo mismo con artículos de distintos sectores, en un solo pedido: se guarda todo o nada
+// (lo usa «Cargar desde WhatsApp»). filas: [{ mtr_id, sector, cantidad }], sin repetir artículo y sector.
+async function guardarConteosVarios(inventarioId, filas) {
   if (!filas.length) return [];
   return sbFetch('inventario_conteos?on_conflict=inventario_id,mtr_id,sector', {
     method: 'POST',
     headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
     body: JSON.stringify(filas.map(f => ({
-      inventario_id: inventarioId, mtr_id: f.mtr_id, sector, cantidad: f.cantidad
+      inventario_id: inventarioId, mtr_id: f.mtr_id, sector: f.sector, cantidad: f.cantidad
     })))
   });
 }

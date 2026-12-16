@@ -256,6 +256,29 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     artículo entero, que la revisión avisa). MTR no trae códigos de barras de las variantes.
     **Pendiente:** al token le faltaba `stock:write` (sin eso MTR no deja ni probar el ajuste) y no
     había conteos para probar la revisión de punta a punta.
+  - **Cargar desde WhatsApp** (botón «Pegar de WhatsApp» en «Contar»; secciones «Cargar desde
+    WhatsApp» de `app.js`). Los que cuentan mandan lo contado por WhatsApp, cada uno a su manera; se
+    pega el mensaje (o varios juntos) y se lee renglón por renglón **en el navegador** (sin servicios
+    externos), contra el catálogo: código («1167», «fit 170», «O1167B», SKU «5005-S-ROSA») o nombre
+    («calza zurich», con errores de tipeo), color («negra» = Negro, «gris topo», «bco»), talle («xxl» =
+    2XL, «12 oz», «talle 2») y cantidad, en cualquier orden («s 3 m 4», «3s 2m», «S:3 M:4 negro»,
+    «x 4», «3+2»). Saca el encabezado que agrega WhatsApp al copiar varios mensajes. Un renglón sin
+    artículo sigue con el del renglón anterior (formato en columna), pero no entre mensajes de personas
+    distintas ni después de un renglón que no se reconoció. «Sector 3», «Pasillo 2:» cambian el sector
+    de lo que sigue; si no dice, va al sector del campo. Ignora saludos, «Total…» y avisos de WhatsApp.
+    - **Nada se carga sin revisar.** Lo dudoso queda marcado y sin tildar: falta talle o color, dos
+      artículos parecidos o dos colores («negro/azul»), un color o talle que el artículo no tiene, un
+      código que no existe, un kit, sin cantidad. Se resuelve eligiendo en el desplegable, escribiendo la
+      cantidad o corrigiendo el mensaje (lo elegido a mano se conserva al editar). Un artículo repetido
+      en el mensaje se suma. Si ya estaba contado en ese sector se elige **Reemplazar** (como a mano) o
+      **Sumar** (dos personas por partes). Todo se graba en un solo pedido (`guardarConteosVarios`);
+      lo que no cambia no se manda (no vuelve a quedar pendiente de subir).
+    - Probado con la planilla real (3.217 artículos × 7 formas de escribirlos, unos 22.000 renglones):
+      lo que no se puede decidir queda como duda. Solo un renglón fue a otro artículo, con un código
+      raro escrito partido («O 819/A02» leído como 819); otros cuatro se leen distinto de lo esperado pero
+      quedan sin cantidad, así que no se cargan sin revisar («2xl» = talle 2XL; MTR tiene «OUTMANC10KGPVC» y
+      «OUTMANC10KGPVC-1»). Las palabras de color que también son de un nombre («Pollera **Lima**»,
+      «Chaleco **Negro** Hombre») desempatan sin decidir solas.
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
     `permiso_stock`); terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).

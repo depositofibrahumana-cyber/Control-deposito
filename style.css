@@ -2554,3 +2554,115 @@ html:has(#conteo-producto:not(.hidden)),
 @media (pointer: coarse) {
   .solo-teclado { display: none; }
 }
+
+/* ─────────────────────────────────────────────
+   CARGAR DESDE WHATSAPP (vista Conteo)
+   ───────────────────────────────────────────── */
+.cw-entrada {
+  display: grid;
+  grid-template-columns: 1fr minmax(180px, 240px);
+  gap: var(--space-4);
+  align-items: start;
+}
+
+#cw-texto {
+  width: 100%;
+  font-size: 16px; /* menos de 16px hace zoom en el iPhone al tocarlo */
+  line-height: 1.45;
+  resize: vertical;
+  /* Crece con lo pegado, entre 5 y 14 renglones (donde no se soporta, queda fijo con scroll) */
+  field-sizing: content;
+  min-block-size: 5lh;
+  max-block-size: 14lh;
+}
+
+#cw-sector { font-size: 16px; }
+
+.modal-content .cw-resumen {
+  margin: var(--space-5) 0 var(--space-3);
+  color: var(--text-primary);
+  font-size: var(--text-small);
+}
+
+.cw-resumen-problemas { color: #B45309; font-weight: 600; } /* ámbar oscuro: contraste 4.5:1 */
+
+.cw-tabla td { vertical-align: top; }
+.cw-celda { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cw-codigo { font-family: 'Fira Code', monospace; font-size: var(--text-caption); color: var(--text-secondary); font-weight: 500; }
+.cw-variante { display: block; font-size: var(--text-small); font-weight: 500; color: var(--text-primary); }
+.cw-elegir { margin-top: var(--space-1); width: 100%; max-width: 360px; font-size: 16px; }
+
+.modal-content .cw-problema {
+  margin: 2px 0 0;
+  color: #B45309;
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.modal-content .cw-origen {
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* El fondo va en la fila: en las tarjetas del celular las celdas no cubren todo el ancho */
+.cw-tabla tr.cw-fila-problema { background: rgba(245, 158, 11, 0.07); }
+
+.cw-cant { width: 84px; text-align: right; font-size: 16px !important; }
+.cw-antes { font-size: var(--text-caption); color: var(--text-primary); font-weight: 500; }
+.cw-antes:empty { display: none; }
+
+.cw-incluir {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.cw-incluir:disabled { cursor: not-allowed; }
+
+.cw-ignorados { margin-top: var(--space-3); font-size: var(--text-small); color: var(--text-secondary); }
+.cw-ignorados summary { cursor: pointer; padding: var(--space-1) 0; }
+.cw-ignorados summary:focus-visible { outline: none; box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
+.cw-ignorados ul { margin: var(--space-2) 0 0 var(--space-5); line-height: 1.5; overflow-wrap: anywhere; }
+
+.cw-modo {
+  border: 0;
+  padding: 0;
+  margin: var(--space-4) 0 0;
+  display: grid;
+  gap: var(--space-2);
+}
+
+.cw-modo legend {
+  font-weight: 600;
+  font-size: var(--text-small);
+  color: var(--text-primary);
+  margin-bottom: var(--space-2);
+}
+
+#cw-error { margin-top: var(--space-3); }
+
+/* La revisión se scrollea con la ventana (sin un segundo scroll adentro) */
+.cx-tabla.cw-tabla-wrap { max-height: none; overflow: visible; }
+
+/* Tarjetas compactas: artículo a la izquierda; cantidad y tilde a la derecha */
+@media (max-width: 1024px) {
+  .cw-tabla tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    column-gap: var(--space-3);
+    align-items: start;
+  }
+  .cw-tabla td { padding: 0; }
+  .cw-tabla td::before { content: none; }
+  .cw-tabla td[data-label] { justify-content: flex-end; }
+  .cw-tabla td[data-label="Cargar"] { padding-top: 10px; }
+}
+
+@media (max-width: 768px) {
+  .cw-entrada { grid-template-columns: 1fr; gap: var(--space-3); }
+  .cw-cant { width: 64px; }
+}

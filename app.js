@@ -2218,6 +2218,8 @@ const conteo = {
   envio: null,               // Excel para MTR en preparación
   subida: null,              // «Subir a MTR» por la API: lo revisado, listo para aplicar
   mtr: { estado: null, catalogo: null, catalogoEn: 0, turno: 0 }, // datos de la API de MTR
+  wsp: { items: [], ignorados: [], ajustes: new Map(), espera: 0 }, // «Cargar desde WhatsApp»
+  wspIndice: null,           // lo que usa el lector de mensajes (se arma con el catálogo)
   listo: false,              // ya se cargó una vez el catálogo
   eventos: false             // eventos de la vista ya conectados
 };
@@ -2270,6 +2272,7 @@ async function cargarConteo({ catalogo = !conteo.listo } = {}) {
 
 function usarCatalogo(filas) {
   conteo.catalogo = filas;
+  conteo.wspIndice = null;
   conteo.porId = new Map(filas.map(a => [a.mtr_id, a]));
   const grupos = new Map();
   filas.forEach(a => {
@@ -3660,6 +3663,1108 @@ async function aplicarSubidaMTR() {
   if (ajustados) showToast(`MTR actualizado: ${plural(ajustados, 'artículo', 'artículos')}`);
 }
 
+/* ---------- Cargar desde WhatsApp ----------
+  Los que cuentan mandan lo contado por WhatsApp, cada uno a su manera: «1167 negro m 3»,
+  «Calza Zurich negra: S2 M4», «fit 170 x 4», «3 s 4 m»… Se pega el mensaje (o varios juntos) y la
+  web lo lee renglón por renglón contra el catálogo de MTR: código o nombre del artículo, color,
+  talle y cantidad, en cualquier orden.
+  - Un renglón sin artículo sigue con el del renglón anterior (y con su color): así se entiende el
+    formato en columna «1167» / «Negro» / «S 3» / «M 4».
+  - «Sector 3», «Pasillo 2»… cambian el sector de lo que sigue.
+  - Nada se carga sin revisar: lo dudoso (falta el color, dos artículos parecidos, un código que no
+    existe) queda marcado para elegirlo o corregir el mensaje.
+---------------------------------------------- */
+
+const WSP_MAX_OPCIONES = 60; // artículos del desplegable cuando hay duda (si son más, mejor el código)
+const conjuntoWsp = texto => new Set(texto.split(' '));
+const WSP = {
+  // Palabras que no dicen nada del artículo
+  relleno: conjuntoWsp('de del la el los las lo y e o en con sin para por un una unos unas hay son quedan ' +
+    'queda tengo tenemos talle talles color colores cant cantidad cantidades stock conteo contado contados ' +
+    'aca ahi mas otro otros otra otras unico unica'),
+  cantidad: conjuntoWsp('x u un uni unid unids unidad unidades ud uds pza pzas pieza piezas par pares'),
+  marcaTalle: conjuntoWsp('t tl tal talle'),
+  marcaCodigo: conjuntoWsp('cod codigo art articulo ref sku nro numero'),
+  sector: conjuntoWsp('sector pasillo estanteria estante gondola zona ubicacion modulo perchero mesa isla columna'),
+  resumen: conjuntoWsp('total totales subtotal'),
+  sistema: conjuntoWsp('omitido omitida omitidos eliminado elimino cifrados editado adjunto'),
+  unidadPeso: conjuntoWsp('kg kgs kilo kilos gr grs cm mm lt lts litro litros'),
+  unidadTalle: { oz: 'oz', onza: 'oz', onzas: 'oz', cm: 'cm', cms: 'cm' },
+  conectorColor: conjuntoWsp('con y e'),
+  stopNombre: conjuntoWsp('con de del la el los las y e para sin en a al x'),
+  abrevColor: { bco: 'blanco', bca: 'blanco', blco: 'blanco', blc: 'blanco', ngo: 'negro', ngro: 'negro',
+    ngr: 'negro', neg: 'negro', fuxia: 'fucsia', fucia: 'fucsia', bordeaux: 'bordo' },
+  talleIgual: { xxl: '2xl', xxxl: '3xl', xxxxl: '4xl', xxxxxl: '5xl', adulto: 'adult', adultos: 'adult',
+    nina: 'nino', ninos: 'nino', ninas: 'nino' },
+  tallesLetra: conjuntoWsp('xs s m l xl 2xl 3xl 4xl 5xl 6xl 7xl xxl xxxl')
+};
+
+// «2,5 kg» es un número solo (2.5); sin unidad, «3,4» son dos
+const DECIMAL_CON_UNIDAD = /(\d+)[.,](\d+)(?=\s*(?:kg|kgs|kilos?|gr|grs|cm|mm|lts?|litros?|oz)\b)/g;
+const unirDecimales = t => normalizarBusqueda(t).replace(DECIMAL_CON_UNIDAD, '$1.$2');
+const palabrasWsp = texto => unirDecimales(texto).match(/[a-z]+|\d+(?:\.\d+)?/g) || [];
+// Partes de un código para compararlo: «FIT0170», «fit 170» y «Fit-0170» dan lo mismo
+const parteCodigo = r => (/^\d+$/.test(r) ? r.replace(/^0+(?=\d)/, '') : r.toUpperCase());
+const claveCodigo = codigo => palabrasWsp(codigo).map(parteCodigo).join('·');
+// «XXL» = «2XL», «16 oz» = «16OZ», «Niña» = «Niño»
+function normTalle(t) {
+  const s = normalizarBusqueda(t).replace(/[^a-z0-9]/g, '');
+  return WSP.talleIgual[s] || s.replace(/(onzas?|oz)$/, 'oz').replace(/cms$/, 'cm');
+}
+
+// Distancia de edición (cuántas letras cambian), cortando apenas pasa el tope
+function distanciaEdicion(a, b, tope) {
+  if (Math.abs(a.length - b.length) > tope) return tope + 1;
+  let previa = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const fila = [i];
+    let minimo = i;
+    for (let j = 1; j <= b.length; j++) {
+      fila[j] = Math.min(previa[j] + 1, fila[j - 1] + 1, previa[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      minimo = Math.min(minimo, fila[j]);
+    }
+    if (minimo > tope) return tope + 1;
+    previa = fila;
+  }
+  return previa[b.length];
+}
+
+// Cuánto se parece una palabra del mensaje (a) a una del catálogo (b): 1 = igual, 0 = nada.
+// Acepta plural y femenino («calzas»), el principio de la palabra («musc») y un error de tipeo.
+const raizPalabra = w => w.replace(/(es|s)$/, '').replace(/[aoe]$/, '');
+function parecidoPalabra(a, b) {
+  if (a === b) return 1;
+  if (/\d/.test(a) || /\d/.test(b)) return 0;
+  if (a.length >= 4 && raizPalabra(a) === raizPalabra(b)) return 0.9;
+  if (a.length >= 4 && b.startsWith(a)) return 0.8;
+  if (a.length >= 5 && b.length >= 5 && distanciaEdicion(a, b, 1) <= 1) return 0.75;
+  if (a.length >= 8 && distanciaEdicion(a, b, 2) <= 2) return 0.6;
+  return 0;
+}
+
+// Lo que el lector necesita del catálogo (se arma una vez por planilla)
+function indiceWsp() {
+  if (conteo.wspIndice) return conteo.wspIndice;
+  const ix = {
+    porCodigo: new Map(),   // clave del código → productos
+    kits: new Map(),        // clave del código → nombre (kits: no se cuentan)
+    vocabColor: new Set(),  // palabras de todos los colores
+    coloresTodos: [],       // todos los colores de MTR, con sus palabras
+    tallesTodos: new Set(WSP.tallesLetra),
+    porPalabra: new Map(),  // palabra del nombre → productos que la tienen
+    porLetra: new Map(),    // primera letra → palabras del nombre (para buscar parecidas)
+    idf: new Map(),         // palabra del nombre → cuánto distingue (rara = mucho)
+    datos: new Map()        // producto → { colores, talles, nombre, outlet }
+  };
+  conteo.catalogo.forEach(a => {
+    if (!a.lleva_stock && a.codigo) ix.kits.set(claveCodigo(a.codigo), a.producto);
+  });
+  conteo.productos.forEach(p => {
+    if (p.codigo) {
+      const clave = claveCodigo(p.codigo);
+      if (!ix.porCodigo.has(clave)) ix.porCodigo.set(clave, []);
+      ix.porCodigo.get(clave).push(p);
+    }
+    const colores = unicosEnOrden(p.variantes.map(v => v.color || '')).filter(Boolean)
+      .map(nombre => ({ nombre, palabras: palabrasWsp(nombre).filter(w => !WSP.conectorColor.has(w)) }))
+      .sort((a, b) => b.palabras.length - a.palabras.length); // primero los de más palabras: «Gris Topo» antes que «Gris»
+    colores.forEach(c => c.palabras.forEach(w => ix.vocabColor.add(w)));
+    const talles = new Set(p.variantes.map(v => normTalle(v.talle)).filter(Boolean));
+    talles.forEach(t => ix.tallesTodos.add(t));
+    const nombre = unicosEnOrden(palabrasWsp(p.producto)
+      .filter(w => !WSP.stopNombre.has(w) && (w.length >= 3 || /^\d+$/.test(w))));
+    ix.datos.set(p, { colores, talles, nombre, outlet: nombre.some(w => /^(outlet|oulet|outet)$/.test(w)) });
+    nombre.forEach(w => {
+      if (!ix.porPalabra.has(w)) ix.porPalabra.set(w, new Set());
+      ix.porPalabra.get(w).add(p);
+    });
+  });
+  const todos = new Map();
+  ix.datos.forEach(d => d.colores.forEach(c => todos.set(c.nombre.toLowerCase(), c)));
+  ix.coloresTodos = [...todos.values()].sort((a, b) => b.palabras.length - a.palabras.length);
+  const total = conteo.productos.length || 1;
+  ix.porPalabra.forEach((productos, w) => {
+    ix.idf.set(w, Math.log(1 + total / productos.size));
+    if (!/^\d+$/.test(w)) {
+      if (!ix.porLetra.has(w[0])) ix.porLetra.set(w[0], []);
+      ix.porLetra.get(w[0]).push(w);
+    }
+  });
+  conteo.wspIndice = ix;
+  return ix;
+}
+
+// «negras» → «negro», «grises» → «gris», «bco» → «blanco» (si es una palabra de algún color)
+function raizColor(w, ix) {
+  if (ix.vocabColor.has(w)) return w;
+  if (WSP.abrevColor[w]) return WSP.abrevColor[w];
+  const sinPlural = [w.replace(/es$/, ''), w.replace(/s$/, '')];
+  const opciones = [...sinPlural, ...[w, ...sinPlural].map(x => x.replace(/a$/, 'o'))];
+  return opciones.find(x => x.length >= 3 && ix.vocabColor.has(x)) || w;
+}
+
+const esRellenoWsp = w => WSP.relleno.has(w) || WSP.cantidad.has(w) || WSP.marcaCodigo.has(w) ||
+  WSP.marcaTalle.has(w) || WSP.unidadPeso.has(w) || w.length < 2;
+
+// Palabra que puede ser parte del nombre de un artículo (no es color, talle ni relleno)
+const palabraDeNombreWsp = (w, ix) => w.length >= 3 && !esRellenoWsp(w) && !WSP.sector.has(w) &&
+  !WSP.resumen.has(w) && !ix.tallesTodos.has(normTalle(w)) && !ix.vocabColor.has(raizColor(w, ix));
+
+// ¿Se parece a alguna palabra de los nombres del catálogo? («calsa» → «calza»)
+function pareceNombreWsp(w, ix) {
+  return w.length >= 4 && (ix.porLetra.get(w[0]) || []).some(m => parecidoPalabra(w, m) >= 0.75);
+}
+
+/* Encabezado que agrega WhatsApp al copiar varios mensajes:
+   «[16/12/26, 10:32] Juan: …», «[10:32 a. m., 16/12/2026] Juan: …», «16/12/26 10:32 - Juan: …» */
+const WSP_HORA = String.raw`\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]\.?\s*m\.?)?`;
+const WSP_FECHA = String.raw`\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}`;
+const WSP_ENCABEZADO = new RegExp(String.raw`^\s*\[?\s*(?:${WSP_FECHA},?\s*${WSP_HORA}|${WSP_HORA},?\s*${WSP_FECHA})` +
+  String.raw`\s*\]?\s*(?:[-–]\s*)?`, 'i');
+
+function quitarEncabezadoWsp(linea) {
+  const limpia = linea.replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, ''); // marcas invisibles de WhatsApp
+  const resto = limpia.replace(WSP_ENCABEZADO, '');
+  if (resto === limpia) return { texto: limpia.trim(), autor: null };
+  const m = /^([^:]{1,60}?):\s?(.*)$/.exec(resto);
+  // Sin «Nombre:» es un aviso de WhatsApp («Los mensajes están cifrados…»)
+  return m ? { texto: m[2].trim(), autor: m[1].trim() } : { texto: '', autor: null };
+}
+
+/* Parte un renglón en palabras y números, sin tildes ni mayúsculas. Cada uno sabe cómo se une al
+   anterior: «fit0170» → fit + 0170 «pegado»; «5005-s-rosa» → 5005, s, rosa «guion»; con espacio,
+   «espacio». Comas, dos puntos, barras… quedan como separadores. */
+function tokensWsp(texto) {
+  const t = unirDecimales(texto);
+  const tokens = [];
+  let union = 'espacio';
+  const re = /([a-z]+)|(\d+(?:\.\d+)?)|(\s+)|([\s\S])/gu;
+  let m;
+  while ((m = re.exec(t))) {
+    if (m[1] || m[2]) {
+      tokens.push({ tipo: m[1] ? 'pal' : 'num', v: m[1] || m[2], union });
+      union = 'pegado';
+    } else if (m[4] === '-' && union === 'pegado' && /[a-z0-9]/.test(t[re.lastIndex] || '')) {
+      union = 'guion';
+    } else if (m[4] && ',;|/+=:()-–—'.includes(m[4])) {
+      tokens.push({ tipo: 'sep', v: m[4], union: 'espacio' });
+      union = 'espacio';
+    } else {
+      union = 'espacio'; // espacios, emojis, asteriscos de negrita…
+    }
+  }
+  return tokens;
+}
+
+// Palabras del renglón: tokens pegados entre sí (sin separador en el medio)
+function palabrasDeTokens(tk) {
+  const palabras = [];
+  tk.forEach((t, i) => {
+    const ultima = palabras[palabras.length - 1];
+    if (t.tipo === 'sep') palabras.push(null);
+    else if (t.union === 'pegado' && ultima) ultima.hasta = i;
+    else palabras.push({ desde: i, hasta: i });
+  });
+  return palabras;
+}
+
+/* Busca códigos de artículo: hasta 4 palabras seguidas («fit 0439 1» = FIT0439-1). Un número solo
+   («226») es código si abre el renglón o viene después de «cod»; después de un talle o de una «x»
+   es una cantidad («m 226», «x 226»). */
+function buscarCodigosWsp(tk, et, ix) {
+  const palabras = palabrasDeTokens(tk);
+  const hayNumDespues = i => tk.some((t, j) => j > i && t.tipo === 'num' && !et[j]);
+  let hayProducto = false;
+  for (let k = 0; k < palabras.length; k++) {
+    if (!palabras[k]) continue;
+    for (const largo of [4, 3, 2, 1]) {
+      const ventana = palabras.slice(k, k + largo);
+      if (ventana.length < largo || ventana.some(x => !x)) continue;
+      const desde = ventana[0].desde;
+      const hasta = ventana[largo - 1].hasta;
+      const runs = tk.slice(desde, hasta + 1);
+      if (!runs.some(t => t.tipo === 'num')) continue; // todos los códigos tienen números
+      const clave = runs.map(t => parteCodigo(t.v)).join('·');
+      const productos = ix.porCodigo.get(clave);
+      const kit = !productos && ix.kits.get(clave);
+      if (!productos && !kit) continue;
+      if (runs.length === 1) { // un número solo: ¿código o cantidad?
+        let p = desde - 1;
+        if (tk[p]?.tipo === 'sep' && ':=#'.includes(tk[p].v)) p--;
+        const previo = tk[p];
+        const tras = previo?.tipo === 'pal' ? normTalle(previo.v) : '';
+        const alFinal = !tk.slice(hasta + 1).some(t => t.tipo !== 'sep');
+        if (previo?.tipo === 'pal' && WSP.marcaCodigo.has(previo.v)) { /* «cod 226» */ }
+        else if (previo?.tipo === 'pal' && (ix.tallesTodos.has(tras) || WSP.cantidad.has(previo.v) ||
+          WSP.marcaTalle.has(previo.v))) continue;
+        else if (alFinal && previo?.tipo === 'pal' && ix.vocabColor.has(raizColor(previo.v, ix))) continue; // «negro 240»
+        else if (hayProducto && !(previo && previo.tipo !== 'pal' && tk[hasta + 1]?.tipo === 'pal' && hayNumDespues(hasta))) continue;
+      }
+      et[desde] = kit ? { tipo: 'kit', nombre: kit } : { tipo: 'producto', productos, fuente: 'codigo' };
+      for (let i = desde + 1; i <= hasta; i++) et[i] = { tipo: 'parte' };
+      hayProducto = hayProducto || !kit;
+      k += largo - 1;
+      break;
+    }
+  }
+}
+
+/* Busca el artículo por el nombre («calza zurich», «musculosa gibraltar»). Suma lo que coincide,
+   pesando más las palabras raras (el nombre de la ciudad) que las comunes («calza»).
+   - palabras: las que solo pueden ser del nombre.
+   - opcionales: las que pueden ser del nombre o no («Pollera Lima», «Chaleco Negro Hombre» tienen un
+     color en el nombre; «25 kg»): suman si el nombre las tiene, no restan si no.
+   - atributos: talles y colores del renglón; desempatan («musculosa ... talle S» no es un artículo sin talles).
+   Devuelve los productos empatados en el primer puesto (si son varios, hay que elegir) y qué palabras usó. */
+function buscarPorNombreWsp(palabras, opcionales, atributos, ix) {
+  const pares = new Map(); // producto → [{ i, m, valor }]
+  const anotar = (p, i, m, valor) => {
+    if (!pares.has(p)) pares.set(p, []);
+    pares.get(p).push({ i, m, valor });
+  };
+  const buscar = ({ i, w }, minimo) => {
+    let lista = (ix.porLetra.get(w[0]) || []).map(m => ({ m, s: parecidoPalabra(w, m) })).filter(x => x.s >= minimo);
+    if (lista.some(x => x.s === 1)) lista = lista.filter(x => x.s >= 0.9); // si existe tal cual, nada de parecidas
+    lista.forEach(({ m, s }) => ix.porPalabra.get(m).forEach(p => anotar(p, i, m, s * ix.idf.get(m))));
+  };
+  palabras.forEach(x => buscar(x, 0.6));
+  const previos = new Set(pares.keys());
+  opcionales.forEach(x => {
+    if (/^\d/.test(x.w)) (ix.porPalabra.get(x.w) || []).forEach(p => anotar(p, x.i, x.w, ix.idf.get(x.w)));
+    else buscar(x, 0.9);
+  });
+  // Un color del renglón que otro producto tiene en el nombre («camuflado», «negra») vale lo mismo para
+  // el que lo tiene como color: si no, «Calza Ciclista Chennai camuflado» se iría a «Ciclista Chennai Camuflado»
+  const valorColor = new Map();
+  pares.forEach(cands => cands.forEach(c => {
+    const x = opcionales.find(o => o.i === c.i);
+    if (x && !/^\d/.test(x.w)) valorColor.set(c.i, Math.max(valorColor.get(c.i) || 0, c.valor));
+  }));
+  const pideOutlet = palabras.some(({ w }) => /^out|^oul/.test(w));
+  const lista = [...pares].filter(([p]) => previos.has(p)).map(([p, cands]) => {
+    // Cada palabra del mensaje y del nombre se usa una sola vez (la mejor coincidencia primero)
+    const usadas = new Map();
+    const tomadas = new Set();
+    cands.sort((a, b) => b.valor - a.valor).forEach(c => {
+      if (usadas.has(c.i) || tomadas.has(c.m)) return;
+      usadas.set(c.i, c);
+      tomadas.add(c.m);
+    });
+    const datos = ix.datos.get(p);
+    const faltan = datos.nombre.filter(w => !tomadas.has(w));
+    const distintiva = [...tomadas].some(m => ix.porPalabra.get(m).size <= 20) || !faltan.length;
+    let puntaje = [...usadas.values()].reduce((s, u) => s + u.valor, 0)
+      - 0.15 * faltan.reduce((s, w) => s + ix.idf.get(w), 0)
+      - (datos.outlet && !pideOutlet ? 2 : 0);
+    valorColor.forEach((valor, i) => {
+      const w = raizColor(opcionales.find(o => o.i === i).w, ix);
+      if (!usadas.has(i) && datos.colores.some(c => c.palabras.includes(w))) puntaje += valor;
+    });
+    if (atributos.talles.length) puntaje += atributos.talles.some(t => datos.talles.has(t)) ? 1 : -1.5;
+    if (atributos.colores.length && datos.colores.length) {
+      puntaje += atributos.colores.some(w => datos.colores.some(c => c.palabras.includes(w))) ? 0.5 : -0.5;
+    }
+    return { p, usadas, puntaje, distintiva };
+  }).filter(e => e.distintiva).sort((a, b) => b.puntaje - a.puntaje);
+  if (!lista.length) return null;
+  const empatados = lista.filter(e => e.puntaje >= lista[0].puntaje - 0.6);
+  return { productos: empatados.map(e => e.p), usadas: [...lista[0].usadas.keys()] };
+}
+
+// Datos de varios productos juntos (cuando todavía no se sabe cuál de ellos es)
+function datosProductosWsp(productos, ix) {
+  if (productos.length === 1) return ix.datos.get(productos[0]);
+  const lista = productos.map(p => ix.datos.get(p));
+  const colores = new Map();
+  lista.forEach(d => d.colores.forEach(c => colores.set(c.nombre, c)));
+  return {
+    colores: [...colores.values()].sort((a, b) => b.palabras.length - a.palabras.length),
+    talles: new Set(lista.flatMap(d => [...d.talles])),
+    nombre: unicosEnOrden(lista.flatMap(d => d.nombre))
+  };
+}
+
+/* Talle en la posición i: «m», «xxl», «2xl», «12 oz», «280cm», «t 2» o «talle 2». Un talle que el
+   artículo no tiene («xxl» en uno que llega a XL) se marca para avisar. */
+function leerTalleWsp(tk, i, datos, ix) {
+  const t = tk[i];
+  const sig = tk[i + 1];
+  const talles = datos ? datos.talles : ix.tallesTodos;
+  const conocido = v => (talles.has(v) ? { t: v } : (datos && datos.talles.size && ix.tallesTodos.has(v) ? { mal: v } : null));
+  if (t.tipo === 'num') {
+    if (sig?.tipo === 'pal' && WSP.unidadTalle[sig.v]) { // 12 oz, 280 cm
+      const r = conocido(t.v + WSP.unidadTalle[sig.v]);
+      return r && { ...r, hasta: i + 1 };
+    }
+    if (sig?.tipo === 'pal' && sig.union === 'pegado' && talles.has(normTalle(t.v + sig.v))) {
+      return { t: normTalle(t.v + sig.v), hasta: i + 1 }; // 2xl
+    }
+    // Talles que son números (1, 2, 3…): «talle 2», «t2» o un número seguido de otro («2 5» = talle 2, 5 u.)
+    if (datos && talles.has(t.v)) {
+      let p = i - 1;
+      if (tk[p]?.tipo === 'sep' && tk[p].v === ':') p--;
+      if (tk[p]?.tipo === 'pal' && WSP.marcaTalle.has(tk[p].v)) return { t: t.v, hasta: i };
+      let s = i + 1;
+      while (tk[s]?.tipo === 'sep' && ':=-'.includes(tk[s].v)) s++;
+      if (tk[s]?.tipo === 'num' && !tk.slice(s + 1).some(x => x.tipo === 'num')) return { t: t.v, hasta: i };
+    }
+    return null;
+  }
+  if (t.tipo !== 'pal' || WSP.cantidad.has(t.v) || WSP.marcaTalle.has(t.v)) return null;
+  const v = normTalle(t.v);
+  if (!ix.tallesTodos.has(v) && !WSP.tallesLetra.has(v)) return null;
+  if (datos && !datos.talles.size) return { ignorar: true, hasta: i }; // el artículo no tiene talles
+  const r = conocido(v);
+  return r && { ...r, hasta: i };
+}
+
+// ¿Empieza en i el color de varias palabras («gris topo», «negro con blanco», «negra/blanca»)?
+// Devuelve dónde termina, o -1.
+function frasesColorWsp(tk, i, palabras, ix) {
+  let j = i;
+  for (const [k, pw] of palabras.entries()) {
+    if (k > 0) {
+      while ((tk[j]?.tipo === 'sep' && '-/'.includes(tk[j].v)) || (tk[j]?.tipo === 'pal' && WSP.conectorColor.has(tk[j].v))) j++;
+    }
+    if (tk[j]?.tipo !== 'pal' || raizColor(tk[j].v, ix) !== pw) return -1;
+    j++;
+  }
+  return j - 1;
+}
+
+/* Color en la posición i: primero el nombre completo («gris topo», «negro con blanco», «negra/blanca»),
+   después una palabra suelta que lo identifica («topo», «neg»). Si hay varios posibles, quedan todos. */
+function leerColorWsp(tk, i, datos, ix) {
+  const t = tk[i];
+  if (t.tipo !== 'pal') return null;
+  const w = raizColor(t.v, ix);
+  if (!datos) return ix.vocabColor.has(w) ? { colores: null, hasta: i } : null;
+  for (const c of datos.colores) {
+    const fin = frasesColorWsp(tk, i, c.palabras, ix);
+    if (fin >= 0) return { colores: [c.nombre], hasta: fin };
+  }
+  if (WSP.relleno.has(t.v) || WSP.conectorColor.has(t.v)) return null;
+  if (datos.colores.length) { // un color que existe en MTR pero no en este artículo: entero, para el aviso
+    for (const c of ix.coloresTodos) {
+      const fin = frasesColorWsp(tk, i, c.palabras, ix);
+      if (fin >= 0 && c.palabras.length > 1) {
+        return { mal: tk.slice(i, fin + 1).map(x => x.v).join(' '), hasta: fin };
+      }
+    }
+  }
+  let posibles = datos.colores.filter(c => c.palabras.includes(w));
+  if (!posibles.length && t.v.length >= 3 && !esRellenoWsp(t.v)) {
+    posibles = datos.colores.filter(c => c.palabras.some(pw => pw.startsWith(t.v)));
+  }
+  if (posibles.length) return { colores: posibles.map(c => c.nombre), hasta: i };
+  if (ix.vocabColor.has(w)) return datos.colores.length ? { mal: t.v, hasta: i } : { ignorar: true, hasta: i };
+  return null;
+}
+
+/* Lee un renglón. Devuelve lo que encontró en orden: artículo, color, talle y cantidades, más las
+   palabras que no entendió. ctx = artículo (y color) que viene del renglón anterior. */
+function analizarRenglonWsp(tk, ctx, ix) {
+  const et = tk.map(t => (t.tipo === 'sep' ? { tipo: 'sep' } : null));
+  // «m/c», «m/cta», «m/larga»: manga corta o larga (es parte del nombre, no el talle M)
+  tk.forEach((t, i) => {
+    if (t.v === 'm' && tk[i + 1]?.v === '/' && /^(c|cta|corta|l|lar|larga)$/.test(tk[i + 2]?.v || '')) {
+      et[i] = { tipo: 'parte' };
+      if (tk[i + 2].v.length === 1) et[i + 2] = { tipo: 'parte' }; // «cta», «larga» quedan para buscar el nombre
+    }
+  });
+  buscarCodigosWsp(tk, et, ix);
+  // ¿Un código que no está en el catálogo? «9999 negro m 3», «fit9999 2»: no es una cantidad
+  let codigoDesconocido = '';
+  if (!et.some(e => e?.tipo === 'producto' || e?.tipo === 'kit')) {
+    const palabras = palabrasDeTokens(tk).filter(Boolean);
+    const esCodigo = ({ desde, hasta }) => {
+      const runs = tk.slice(desde, hasta + 1);
+      if (runs.some((t, k) => et[desde + k])) return false;
+      if (runs.length === 1) return false;
+      const letras = runs.filter(t => t.tipo === 'pal').map(t => t.v).join('');
+      return runs.some(t => t.tipo === 'num') && !ix.tallesTodos.has(normTalle(letras)) && !WSP.cantidad.has(letras) &&
+        !WSP.marcaTalle.has(letras) && !WSP.unidadPeso.has(letras) && !WSP.unidadTalle[letras];
+    };
+    const primera = palabras[0];
+    const numeroInicial = primera && primera.desde === primera.hasta && tk[primera.desde].tipo === 'num' &&
+      tk[primera.desde].v.length >= 3 && tk.some((t, i) => i > primera.hasta && t.tipo === 'num');
+    const raro = numeroInicial ? primera : palabras.find(esCodigo);
+    if (raro) {
+      codigoDesconocido = tk.slice(raro.desde, raro.hasta + 1).map(t => t.v).join('').toUpperCase();
+      for (let i = raro.desde; i <= raro.hasta; i++) et[i] = { tipo: 'parte' };
+    }
+  }
+
+  if (!codigoDesconocido && !et.some(e => e?.tipo === 'producto' || e?.tipo === 'kit')) {
+    const palabras = [];
+    tk.forEach((t, i) => { if (!et[i] && t.tipo === 'pal' && palabraDeNombreWsp(t.v, ix)) palabras.push({ i, w: t.v }); });
+    if (palabras.length) {
+      const opcionales = [];
+      const atributos = { talles: [], colores: [] };
+      // Números que pueden ser del nombre: con unidad («25 kg») o, si hay más de un número, uno suelto
+      // («Kit x 3 bandas … 2»); nunca el marcado como cantidad («x 2», «2 u») ni el pegado a un talle («4xl»)
+      const conUnidad = i => tk[i + 1]?.tipo === 'pal' && WSP.unidadPeso.has(tk[i + 1].v);
+      const libres = tk.map((t, i) => i).filter(i => tk[i].tipo === 'num' && !et[i]);
+      const hayUnidad = libres.some(conUnidad);
+      const esPalabra = (t, conjunto) => t?.tipo === 'pal' && conjunto.has(t.v);
+      // «Kit x 3 bandas»: la «x 3» está en el medio del nombre (sigue una palabra del nombre), no es cantidad
+      const dentroDelNombre = i => tk[i + 1]?.tipo === 'pal' && palabraDeNombreWsp(tk[i + 1].v, ix);
+      const puedeSerNombre = i => conUnidad(i) || (libres.length > 1 && !hayUnidad &&
+        (!esPalabra(tk[i - 1], WSP.cantidad) || dentroDelNombre(i)) && !esPalabra(tk[i + 1], WSP.cantidad) &&
+        !esPalabra(tk[i - 1], WSP.marcaTalle) &&
+        !(tk[i + 1]?.tipo === 'pal' && tk[i + 1].union === 'pegado') && !(tk[i - 1]?.tipo === 'pal' && ix.tallesTodos.has(normTalle(tk[i - 1].v))));
+      tk.forEach((t, i) => {
+        if (et[i]) return;
+        if (t.tipo === 'num' && puedeSerNombre(i)) opcionales.push({ i, w: t.v });
+        if (t.tipo === 'num' && tk[i + 1]?.tipo === 'pal' && tk[i + 1].union === 'pegado') {
+          atributos.talles.push(normTalle(t.v + tk[i + 1].v)); // «3xl», «12oz»
+        }
+        if (t.tipo !== 'pal') return;
+        const color = raizColor(t.v, ix);
+        if (ix.vocabColor.has(color)) {
+          opcionales.push({ i, w: t.v });
+          atributos.colores.push(color);
+        }
+        const talle = normTalle(t.v);
+        if ((ix.tallesTodos.has(talle) || WSP.tallesLetra.has(talle)) && !WSP.cantidad.has(t.v)) atributos.talles.push(talle);
+      });
+      const r = buscarPorNombreWsp(palabras, opcionales, atributos, ix);
+      if (r) {
+        const [primera, ...resto] = [...r.usadas].sort((a, b) => a - b);
+        et[primera] = { tipo: 'producto', productos: r.productos, fuente: 'nombre' };
+        resto.forEach(i => { et[i] = { tipo: 'parte' }; });
+        // la unidad del número que se usó como nombre («25 kg»)
+        r.usadas.forEach(i => {
+          if (tk[i].tipo === 'num' && tk[i + 1]?.tipo === 'pal' && WSP.unidadPeso.has(tk[i + 1].v)) et[i + 1] ||= { tipo: 'parte' };
+        });
+        // Números que son parte del nombre («Kit x 5 bandas», «2 en 1»), si queda otro para la cantidad
+        if (r.productos.length === 1) {
+          const nombre = ix.datos.get(r.productos[0]).nombre;
+          const libres = () => tk.filter((t, i) => t.tipo === 'num' && !et[i]).length;
+          tk.forEach((t, i) => {
+            if (t.tipo === 'num' && !et[i] && nombre.includes(t.v) && libres() > 1) et[i] = { tipo: 'parte' };
+          });
+        }
+      }
+    }
+  }
+
+  // Color y talle, con el artículo que rige en cada punto del renglón (lo escrito antes del
+  // artículo, «negro 1167 m 3», va con ese artículo si no viene uno del renglón anterior)
+  const primerProducto = et.findIndex(e => e?.tipo === 'producto');
+  const cantAntes = tk.some((t, i) => i < primerProducto && t.tipo === 'num' && !et[i]);
+  let productos = (primerProducto >= 0 && (!ctx || !cantAntes)) ? et[primerProducto].productos : (ctx?.productos || null);
+  for (let i = 0; i < tk.length; i++) {
+    if (et[i]?.tipo === 'producto') productos = et[i].productos;
+    if (et[i]) continue;
+    const datos = productos && datosProductosWsp(productos, ix);
+    const t = tk[i];
+    // Palabras del nombre del artículo («1167 calza zurich negra»): no son color
+    if (datos && t.tipo === 'pal' && !datos.colores.some(c => c.palabras.includes(raizColor(t.v, ix))) &&
+        datos.nombre.some(n => parecidoPalabra(t.v, n) >= 0.9)) {
+      et[i] = { tipo: 'parte' };
+      continue;
+    }
+    const talle = leerTalleWsp(tk, i, datos, ix);
+    if (talle) {
+      et[i] = talle.ignorar ? { tipo: 'parte' }
+        : { tipo: 'talle', t: talle.t || null, mal: talle.mal || null, palabra: tk.slice(i, talle.hasta + 1).map(x => x.v).join(' ') };
+      for (let j = i + 1; j <= talle.hasta; j++) et[j] = { tipo: 'parte' };
+      i = talle.hasta;
+      continue;
+    }
+    const color = leerColorWsp(tk, i, datos, ix);
+    if (color) {
+      et[i] = color.ignorar ? { tipo: 'parte' } : { tipo: 'color', colores: color.colores, mal: color.mal || null,
+        palabra: tk.slice(i, color.hasta + 1).filter(x => x.tipo === 'pal').map(x => x.v).join(' ') };
+      for (let j = i + 1; j <= color.hasta; j++) et[j] = { tipo: 'parte' };
+      i = color.hasta;
+    }
+  }
+
+  // Cantidades: los números que quedan («3+2» = 5)
+  for (let i = 0; i < tk.length; i++) {
+    if (et[i] || tk[i].tipo !== 'num') continue;
+    let n = Number(tk[i].v);
+    let j = i;
+    while (tk[j + 1]?.v === '+' && tk[j + 2]?.tipo === 'num' && !et[j + 2]) {
+      n += Number(tk[j + 2].v);
+      et[j + 1] = et[j + 2] = { tipo: 'parte' };
+      j += 2;
+    }
+    et[i] = { tipo: 'cant', n };
+  }
+
+  const sobran = tk.filter((t, i) => !et[i] && t.tipo === 'pal' && !esRellenoWsp(t.v) && !WSP.sector.has(t.v)).map(t => t.v);
+  const secuencia = et.map((e, i) => (e && ['producto', 'kit', 'color', 'talle', 'cant'].includes(e.tipo) ? { ...e, i } : null))
+    .filter(Boolean);
+  return { secuencia, sobran, codigoDesconocido };
+}
+
+/* Arma los artículos de un renglón ya leído. Dos formas de escribir:
+   «s 3 m 4» (la cantidad después del talle) y «3 s 4 m» (antes). Un color al final del renglón vale
+   para todo el renglón («S:3 M:4 negro»). */
+function emisionesWsp(secuencia, ctx) {
+  // Tramos: lo que va antes del primer artículo del renglón sigue con el del renglón anterior
+  const tramos = [{ productos: ctx?.productos || null, desdeCtx: true, items: [] }];
+  secuencia.forEach(e => {
+    if (e.tipo === 'producto' || e.tipo === 'kit') tramos.push({ productos: e.productos || null, kit: e.nombre, desdeCtx: false, items: [] });
+    else tramos[tramos.length - 1].items.push(e);
+  });
+  const [primero, ...resto] = tramos;
+  if (resto.length && primero.items.length && (!primero.productos || !primero.items.some(e => e.tipo === 'cant'))) {
+    // Sin artículo del renglón anterior: lo escrito antes del código va con él («negro 1167 m 3»)
+    const cants = primero.items.filter(e => e.tipo === 'cant');
+    const atributos = primero.items.filter(e => e.tipo !== 'cant');
+    resto[0].items.unshift(...atributos);
+    // «3 1167 negro m»: la cantidad vino antes del artículo
+    if (resto.length === 1 && !resto[0].items.some(e => e.tipo === 'cant')) resto[0].items.push(...cants);
+    else resto[0].items.unshift(...cants);
+    primero.items = [];
+  } else if (resto.length === 1 && primero.items.length && primero.items.every(e => e.tipo === 'cant') &&
+      !resto[0].items.some(e => e.tipo === 'cant')) {
+    resto[0].items.push(...primero.items); // «3 1167 negro m» con un artículo antes
+    primero.items = [];
+  }
+  return tramos.filter(t => !t.desdeCtx || t.items.length).map(tramo => {
+    const items = tramo.items;
+    const cants = items.filter(e => e.tipo === 'cant');
+    const conTalle = items.some(e => e.tipo === 'talle');
+    const tipoPar = conTalle ? 'talle' : 'color';
+    const ultimoPar = items.map(e => e.tipo).lastIndexOf(tipoPar);
+    const ultimaCant = items.map(e => e.tipo).lastIndexOf('cant');
+    // ¿«3 s 4 m»? Cada cantidad tiene un talle justo después y el renglón termina en talle
+    const antes = cants.length > 0 && ultimoPar > ultimaCant && items.every((e, k) =>
+      e.tipo !== 'cant' || items[k + 1]?.tipo === tipoPar);
+    let color = tramo.desdeCtx ? (ctx?.color || null) : null;
+    let talle = tramo.desdeCtx ? (ctx?.talle || null) : null;
+    let colorDelRenglon = false; // ya hubo un color en este renglón desde la última cantidad
+    const salida = [];
+    items.forEach((e, k) => {
+      if (e.tipo === 'color') {
+        color = colorDelRenglon && color && !antes ? unirColoresWsp(color, e) : e;
+        colorDelRenglon = true;
+      }
+      else if (e.tipo === 'talle') talle = e;
+      else if (e.tipo === 'cant') {
+        if (antes) {
+          let c = color;
+          let t = null;
+          let otro = false;
+          for (let j = k + 1; j < items.length && items[j].tipo !== 'cant'; j++) {
+            if (items[j].tipo === 'color') { c = otro ? unirColoresWsp(c, items[j]) : items[j]; otro = true; }
+            if (items[j].tipo === 'talle') t = items[j];
+          }
+          salida.push({ color: c, talle: t || talle, n: e.n });
+        } else {
+          salida.push({ color, talle, n: e.n });
+          talle = null;
+          colorDelRenglon = false;
+        }
+      }
+    });
+    // Color escrito al final, después de todas las cantidades
+    const colorFinal = !antes && items.slice(ultimaCant + 1).find(e => e.tipo === 'color');
+    if (colorFinal) salida.forEach(s => { if (!s.color) s.color = colorFinal; });
+    return { ...tramo, salida, color, talle, hayCant: cants.length > 0 };
+  });
+}
+
+// Resuelve qué artículo de MTR es: filtra las variantes por talle y color
+function itemWsp({ productos, color, talle, n }, base) {
+  const item = { ...base, productos, cantidad: n ?? null, variante: null, candidatos: [], motivo: '' };
+  const nombre = productos.length === 1 ? (productos[0].codigo || productos[0].producto) : 'Ese artículo';
+  let posibles = productos.flatMap(p => p.variantes);
+  const porTalle = v => talle?.t && normTalle(v.talle) === talle.t;
+  const porColor = v => color?.colores?.includes(v.color);
+  if (talle?.mal) item.motivo = `${nombre} no tiene talle ${(talle.palabra || talle.mal).toUpperCase()}`;
+  else if (talle?.t) {
+    posibles = posibles.filter(porTalle);
+    // MTR a veces tiene «XXXL» y «3XL» como talles distintos: si coincide tal cual con uno, es ese
+    const tal = (talle.palabra || '').replace(/\s/g, '');
+    const exactos = posibles.filter(v => normalizarBusqueda(v.talle).replace(/[^a-z0-9]/g, '') === tal);
+    if (exactos.length && exactos.length < posibles.length) posibles = exactos;
+  }
+  if (color?.mal) item.motivo ||= `${nombre} no viene en «${color.palabra}»`;
+  else if (color?.colores) posibles = posibles.filter(porColor);
+  if (color?.doble) item.motivo ||= `Dice dos colores («${color.palabra}»): elegí cuál`;
+  if (!posibles.length) {
+    item.motivo ||= `${nombre} no tiene ese talle y color juntos en MTR`;
+    posibles = productos.flatMap(p => p.variantes);
+  }
+  if (posibles.length === 1 && !item.motivo) item.variante = posibles[0];
+  else if (!item.motivo) {
+    const distintos = campo => new Set(posibles.map(v => v[campo] || '')).size > 1;
+    const productosDistintos = new Set(posibles.map(v => conteo.productoDeId.get(v.mtr_id))).size > 1;
+    if (productosDistintos) item.motivo = 'Hay varios artículos parecidos: elegí cuál es';
+    else if (distintos('talle') && distintos('color')) item.motivo = 'Falta el talle y el color';
+    else if (distintos('talle')) item.motivo = 'Falta el talle';
+    else if (distintos('color')) item.motivo = 'Falta el color';
+    else item.motivo = 'Hay más de una tela: elegí cuál';
+  }
+  if (!item.variante) {
+    item.candidatos = posibles.length <= WSP_MAX_OPCIONES ? posibles : [];
+    if (!item.candidatos.length) item.motivo = 'Hay demasiados artículos posibles: corregí el mensaje con el código';
+  }
+  return item;
+}
+
+// «negro/azul 3»: no se sabe cuál de los dos; quedan los dos (los que existen) para elegir
+const unirColoresWsp = (a, b) => {
+  const colores = unicosEnOrden([...(a.colores || []), ...(b.colores || [])]);
+  return { tipo: 'color', palabra: `${a.palabra}/${b.palabra}`, doble: true, mal: null, colores: colores.length ? colores : null };
+};
+
+const mismoAtributoWsp = (a, b) => JSON.stringify([a.t, a.mal, a.colores]) === JSON.stringify([b.t, b.mal, b.colores]);
+
+// Nombre del sector como quedó escrito: «*Sector 3:*» → «Sector 3»; «Sector: Pasillo 1» → «Pasillo 1»
+function nombreSectorWsp(texto, conocidos) {
+  let s = texto.replace(/[*_~]/g, '').trim().replace(/^[^\p{L}\p{N}]+/u, '').replace(/^sector\s*:\s*(?=\S)/i, '');
+  s = s.replace(/[^\p{L}\p{N}\s\-./#]/gu, ' ').replace(/\s+/g, ' ').trim().replace(/[\s:.\-–]+$/, '');
+  return canonizar(capitalizar(s).slice(0, 40), conocidos);
+}
+
+/* Lee todo lo pegado. Devuelve los artículos para revisar (en el orden del mensaje) y los renglones
+   que no son conteo (saludos, avisos de WhatsApp, totales). */
+function leerMensajeWsp(texto, sectorBase) {
+  const ix = indiceWsp();
+  const sectoresConocidos = resumenPorSector().map(s => s.sector);
+  const items = [];
+  const ignorados = [];
+  const vistos = new Map(); // texto del renglón → cuántas veces apareció (para recordar lo elegido a mano)
+  let sector = sectorBase;
+  let ctx = null;  // { productos, color, talle, usado, renglon, texto, sector } o { fallido: renglón }
+  let autor = null;
+
+  const agregar = (em, base, k) => items.push(itemWsp(em, { ...base, clave: `${base.clave}#${k}` }));
+  // Un artículo nombrado que nunca recibió cantidad («1167 negro m» y nada más) se avisa
+  const cerrarCtx = () => {
+    if (ctx?.productos && !ctx.usado) {
+      agregar({ productos: ctx.productos, color: ctx.color, talle: ctx.talle, n: null },
+        { renglon: ctx.renglon, texto: ctx.texto, sector: ctx.sector, clave: ctx.clave }, 'h');
+    }
+  };
+
+  texto.split(/\r?\n/).forEach((crudo, idx) => {
+    const renglon = idx + 1;
+    const { texto: linea, autor: quien } = quitarEncabezadoWsp(crudo);
+    if (quien && quien !== autor) { // otro que manda: no sigue con el artículo del anterior
+      cerrarCtx();
+      ctx = null;
+      autor = quien;
+    }
+    if (!linea) return;
+    let tk = tokensWsp(linea);
+    const palabras = tk.filter(t => t.tipo === 'pal').map(t => t.v);
+    const ignorar = motivo => ignorados.push({ renglon, texto: linea, motivo });
+    if (!tk.some(t => t.tipo !== 'sep')) return;
+    if (palabras.some(w => WSP.sistema.has(w)) || /https?:|www\./i.test(linea)) return ignorar('Aviso de WhatsApp o enlace');
+    if (/^\s*\d{1,2}[\/.-]\d{1,2}([\/.-]\d{2,4})?\s*$/.test(linea)) return ignorar('Fecha');
+    if (palabras.some(w => WSP.resumen.has(w))) return ignorar('Total del mensaje');
+
+    const veces = (vistos.get(linea) || 0) + 1;
+    vistos.set(linea, veces);
+    const base = { renglon, texto: linea, clave: `${veces}|${linea}` };
+
+    // «Sector 3», «Pasillo 2:», «Sector: Estantería A», «Sector 3: 1167 negro m 3»
+    if (tk[0]?.tipo === 'pal' && WSP.sector.has(tk[0].v)) {
+      // Lo que sigue a los dos puntos es conteo (en «Sector: Pasillo 1», los primeros dos puntos son del nombre)
+      const primeros = linea.indexOf(':');
+      const corte = /^\W*sector\s*:/.test(normalizarBusqueda(linea)) ? linea.indexOf(':', primeros + 1) : primeros;
+      const nombre = corte > 0 ? linea.slice(0, corte) : linea;
+      const resto = corte > 0 ? linea.slice(corte + 1).trim() : '';
+      const tkNombre = tokensWsp(nombre);
+      const et = tkNombre.map(() => null);
+      buscarCodigosWsp(tkNombre, et, ix);
+      if (!et.some(e => e?.tipo === 'producto') && tkNombre.filter(t => t.tipo !== 'sep').length <= 5) {
+        cerrarCtx();
+        ctx = null;
+        sector = nombreSectorWsp(nombre, sectoresConocidos);
+        if (!sectoresConocidos.some(s => claveTexto(s) === claveTexto(sector))) sectoresConocidos.push(sector);
+        if (!resto) return;
+        tk = tokensWsp(resto);
+      }
+    }
+
+    const { secuencia, sobran, codigoDesconocido } = analizarRenglonWsp(tk, ctx?.productos ? ctx : null, ix);
+    const hayProducto = secuencia.some(e => e.tipo === 'producto');
+    const hayCant = secuencia.some(e => e.tipo === 'cant');
+    const kit = secuencia.find(e => e.tipo === 'kit');
+    const conBase = { ...base, sector };
+
+    if (kit && !hayProducto) {
+      cerrarCtx();
+      ctx = null;
+      items.push({ ...conBase, clave: `${base.clave}#k`, productos: [], cantidad: null, variante: null, candidatos: [],
+        motivo: `«${kit.nombre}» es un kit: no se cuenta (se cuentan sus partes)` });
+      return;
+    }
+    if (codigoDesconocido && !hayProducto) {
+      cerrarCtx();
+      ctx = { fallido: renglon };
+      items.push({ ...conBase, clave: `${base.clave}#x`, productos: [], cantidad: null, variante: null, candidatos: [],
+        motivo: `No hay ningún artículo con el código «${codigoDesconocido}» en la planilla de MTR` });
+      return;
+    }
+    // Sin artículo en el renglón y con palabras que parecen el nombre de otro («calsa zurik negra m 3»):
+    // no se le asigna al artículo del renglón anterior
+    const otroNombre = sobran.some(w => pareceNombreWsp(w, ix));
+    if (!hayProducto && sobran.length && ((hayCant && (otroNombre || !ctx?.productos)) || (otroNombre && sobran.length <= 3))) {
+      cerrarCtx();
+      ctx = { fallido: renglon };
+      items.push({ ...conBase, clave: `${base.clave}#x`, productos: [], cantidad: null, variante: null, candidatos: [],
+        motivo: `No reconocí el artículo («${sobran.join(' ')}»)` });
+      return;
+    }
+    if (!hayProducto && !secuencia.length) return ignorar(sobran.length ? 'No es un conteo' : 'Sin datos');
+    if (!hayProducto && !ctx?.productos) {
+      if (!hayCant) return ignorar('No dice de qué artículo es');
+      items.push({ ...conBase, clave: `${base.clave}#x`, productos: [], cantidad: null, variante: null, candidatos: [],
+        motivo: ctx?.fallido ? `No sé de qué artículo es: no reconocí el del renglón ${ctx.fallido}`
+          : 'No dice de qué artículo es' });
+      return;
+    }
+
+    emisionesWsp(secuencia, ctx?.productos ? ctx : null).forEach((tramo, t) => {
+      if (tramo.kit) {
+        items.push({ ...conBase, clave: `${base.clave}#k${t}`, productos: [], cantidad: null, variante: null, candidatos: [],
+          motivo: `«${tramo.kit}» es un kit: no se cuenta (se cuentan sus partes)` });
+        return;
+      }
+      if (!tramo.desdeCtx) { // artículo nuevo
+        cerrarCtx();
+        ctx = { productos: tramo.productos, color: null, talle: null, usado: false, renglon, texto: linea,
+          sector, clave: `${base.clave}#${t}` };
+      } else if (!tramo.hayCant) { // «Negro» solo: cambia el color de lo que sigue
+        const cambiaColor = tramo.color && ctx.color && !mismoAtributoWsp(tramo.color, ctx.color);
+        const cambiaTalle = tramo.talle && ctx.talle && !mismoAtributoWsp(tramo.talle, ctx.talle);
+        if ((cambiaColor || cambiaTalle) && !ctx.usado) cerrarCtx();
+        if (cambiaColor || cambiaTalle || !ctx.usado) ctx = { ...ctx, renglon, texto: linea, clave: `${base.clave}#${t}` };
+        if (cambiaColor || cambiaTalle) ctx.usado = false;
+      }
+      tramo.salida.forEach((s, k) => agregar({ ...s, productos: tramo.productos }, conBase, `${t}.${k}`));
+      if (tramo.salida.length) ctx.usado = true;
+      ctx.color = tramo.color || (tramo.desdeCtx ? ctx.color : null);
+      ctx.talle = tramo.hayCant ? null : (tramo.talle || ctx.talle);
+    });
+  });
+  cerrarCtx();
+  return { items, ignorados };
+}
+
+/* ---------- Cargar desde WhatsApp: revisión y carga ---------- */
+
+const claveSectorArticulo = (sector, mtrId) => `${sector}\u0000${mtrId}`;
+const modoCargaWsp = () => document.querySelector('input[name="cw-modo"]:checked')?.value || 'reemplazar';
+const recortarWsp = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t);
+
+function abrirCargaWsp() {
+  if (!conteo.inventario) return;
+  if (conteo.abierto && grillaModificada()) {
+    showToast('Primero guardá o cancelá el artículo que tenés abierto', 'error');
+    return;
+  }
+  const sector = $c('cw-sector');
+  if (!sector.value.trim()) sector.value = conteo.sector;
+  $c('cw-error').classList.add('hidden');
+  openModal('conteoWspModal');
+  leerCargaWsp();
+  $c('cw-texto').focus();
+}
+
+function programarLecturaWsp() {
+  clearTimeout(conteo.wsp.espera);
+  conteo.wsp.espera = setTimeout(leerCargaWsp, 250);
+}
+
+// Vuelve a leer el mensaje y repone lo que se eligió o corrigió a mano en cada renglón
+function leerCargaWsp() {
+  clearTimeout(conteo.wsp.espera);
+  const sector = canonizar($c('cw-sector').value, resumenPorSector().map(s => s.sector)).slice(0, 40);
+  const { items, ignorados } = leerMensajeWsp($c('cw-texto').value, sector);
+  items.forEach(item => {
+    item.incluir = true;
+    item.cantidadTexto = item.cantidad === null ? '' : String(item.cantidad);
+    const ajuste = conteo.wsp.ajustes.get(item.clave);
+    if (!ajuste) return;
+    if (ajuste.mtrId !== undefined) item.variante = item.candidatos.find(v => v.mtr_id === ajuste.mtrId) || null;
+    if (ajuste.cantidad !== undefined) item.cantidadTexto = ajuste.cantidad;
+    if (ajuste.incluir !== undefined) item.incluir = ajuste.incluir;
+  });
+  conteo.wsp.items = items;
+  conteo.wsp.ignorados = ignorados;
+  renderCargaWsp();
+}
+
+function ajustarWsp(item, cambio) {
+  conteo.wsp.ajustes.set(item.clave, { ...(conteo.wsp.ajustes.get(item.clave) || {}), ...cambio });
+}
+
+// Listo para cargar o qué le falta
+function estadoItemWsp(item) {
+  if (!item.variante) return { ok: false, problema: item.motivo || 'Elegí el artículo' };
+  const t = item.cantidadTexto.trim();
+  if (t === '') return { ok: false, problema: 'Falta la cantidad' };
+  if (!/^\d+$/.test(t) || Number(t) > CONTEO_MAX_CANTIDAD) {
+    return { ok: false, problema: `La cantidad va entera, de 0 a ${fmtNum(CONTEO_MAX_CANTIDAD)}` };
+  }
+  if (!item.sector) return { ok: false, problema: 'Falta el sector: escribilo arriba' };
+  return { ok: true, problema: '' };
+}
+
+// Lo que se va a cargar: por sector y artículo, sumando los renglones repetidos
+function totalesCargaWsp() {
+  const listos = conteo.wsp.items.filter(it => it.incluir && estadoItemWsp(it).ok);
+  const totales = new Map();
+  listos.forEach(it => {
+    const clave = claveSectorArticulo(it.sector, it.variante.mtr_id);
+    const t = totales.get(clave) || { mtr_id: it.variante.mtr_id, sector: it.sector, cantidad: 0, renglones: [] };
+    t.cantidad += Number(it.cantidadTexto);
+    t.renglones.push(it.renglon);
+    totales.set(clave, t);
+  });
+  return totales;
+}
+
+function renderCargaWsp() {
+  const { items, ignorados } = conteo.wsp;
+  $c('cw-revision').classList.toggle('hidden', !items.length && !ignorados.length);
+  const variosSectores = new Set(items.map(it => it.sector)).size > 1;
+  $c('cw-filas').innerHTML = items.map((item, i) => filaWsp(item, i, variosSectores)).join('');
+
+  const det = $c('cw-ignorados');
+  det.classList.toggle('hidden', !ignorados.length);
+  $c('cw-ignorados-titulo').textContent = `${plural(ignorados.length, 'renglón no es', 'renglones no son')} conteo y no se ${ignorados.length === 1 ? 'usa' : 'usan'}`;
+  $c('cw-ignorados-lista').innerHTML = ignorados.map(x =>
+    `<li>Renglón ${x.renglon}: «${escaparHtml(recortarWsp(x.texto, 80))}» <span>(${escaparHtml(x.motivo)})</span></li>`).join('');
+  actualizarRevisionWsp();
+}
+
+function filaWsp(item, i, variosSectores) {
+  let opciones = '';
+  if (item.candidatos.length) {
+    const porProducto = new Map();
+    item.candidatos.forEach(v => {
+      const p = conteo.productoDeId.get(v.mtr_id);
+      if (!porProducto.has(p)) porProducto.set(p, []);
+      porProducto.get(p).push(v);
+    });
+    const opcion = v => `<option value="${escaparHtml(v.mtr_id)}"${item.variante?.mtr_id === v.mtr_id ? ' selected' : ''}>` +
+      `${escaparHtml(textoVariante(v) || 'Único')}</option>`;
+    const lista = porProducto.size > 1
+      ? [...porProducto].map(([p, vs]) => `<optgroup label="${escaparHtml(p.producto + (p.codigo ? ` (${p.codigo})` : ''))}">` +
+        `${vs.map(opcion).join('')}</optgroup>`).join('')
+      : item.candidatos.map(opcion).join('');
+    opciones = `<select class="cw-elegir" aria-label="Artículo del renglón ${item.renglon}">` +
+      `<option value="">Elegí…</option>${lista}</select>`;
+  }
+  const editable = !!(item.variante || item.candidatos.length);
+  return `
+    <tr class="cw-fila" data-i="${i}">
+      <td class="cell-title">
+        <div class="cw-celda">
+          <div class="cw-art"></div>
+          ${opciones}
+          <p class="cw-problema"></p>
+          <small class="cw-antes"></small>
+          <p class="cw-origen">Renglón ${item.renglon}: «${escaparHtml(recortarWsp(item.texto, 70))}»` +
+          `${variosSectores ? ` · ${escaparHtml(item.sector || 'sin sector')}` : ''}</p>
+        </div>
+      </td>
+      <td data-label="Cantidad">
+        <input type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" class="cw-cant"
+          value="${escaparHtml(item.cantidadTexto)}" aria-label="Cantidad del renglón ${item.renglon}"${editable ? '' : ' disabled'}>
+      </td>
+      <td data-label="Cargar">
+        <input type="checkbox" class="cw-incluir" aria-label="Cargar el renglón ${item.renglon}">
+      </td>
+    </tr>`;
+}
+
+// Lo que cambia al elegir, corregir una cantidad o tildar: estado de cada fila, resumen y avisos
+function actualizarRevisionWsp() {
+  const { items } = conteo.wsp;
+  const totales = totalesCargaWsp();
+  const previos = new Map(conteo.conteos.map(c => [claveSectorArticulo(c.sector, c.mtr_id), c]));
+  const sumar = modoCargaWsp() === 'sumar';
+
+  $c('cw-filas').querySelectorAll('.cw-fila').forEach(tr => {
+    const item = items[Number(tr.dataset.i)];
+    const est = estadoItemWsp(item);
+    const p = item.variante ? conteo.productoDeId.get(item.variante.mtr_id)
+      : (item.productos.length === 1 ? item.productos[0] : null);
+    const art = tr.querySelector('.cw-art');
+    art.replaceChildren();
+    const nombre = document.createElement('strong');
+    nombre.textContent = p ? p.producto : (item.productos.length > 1 ? 'Varios artículos parecidos' : 'Sin artículo');
+    art.append(nombre);
+    if (p?.codigo) {
+      const codigo = document.createElement('span');
+      codigo.className = 'cw-codigo';
+      codigo.textContent = p.codigo;
+      art.append(' ', codigo);
+    }
+    if (item.variante && !item.candidatos.length) {
+      const variante = document.createElement('span');
+      variante.className = 'cw-variante';
+      variante.textContent = textoVariante(item.variante) || 'Único';
+      art.append(variante);
+    }
+    tr.classList.toggle('cw-fila-problema', !est.ok);
+    const problema = tr.querySelector('.cw-problema');
+    problema.textContent = est.problema;
+    problema.hidden = est.ok;
+    const check = tr.querySelector('.cw-incluir');
+    check.disabled = !est.ok;
+    check.checked = est.ok && item.incluir;
+
+    let nota = '';
+    if (est.ok && item.incluir) {
+      const clave = claveSectorArticulo(item.sector, item.variante.mtr_id);
+      const total = totales.get(clave);
+      const previo = previos.get(clave);
+      const repetido = total.renglones.length > 1;
+      if (repetido) nota = `Está ${total.renglones.length} veces: se suman (${fmtNum(total.cantidad)})`;
+      if (previo) {
+        const queda = sumar ? previo.cantidad + total.cantidad : total.cantidad;
+        nota += `${nota ? '. ' : ''}` + (queda === previo.cantidad ? `Ya tenía ${fmtNum(queda)}: no cambia`
+          : `Había ${fmtNum(previo.cantidad)}: queda ${fmtNum(queda)}`);
+      }
+    }
+    tr.querySelector('.cw-antes').textContent = nota;
+  });
+
+  const listos = [...totales.values()];
+  const problemas = items.filter(it => !estadoItemWsp(it).ok).length;
+  const unidades = listos.reduce((s, t) => s + t.cantidad, 0);
+  const sectores = unicosEnOrden(listos.map(t => t.sector));
+  const resumen = $c('cw-resumen');
+  resumen.innerHTML = (listos.length
+    ? `Para cargar: <strong>${plural(listos.length, 'artículo', 'artículos')} · ${plural(unidades, 'unidad', 'unidades')}</strong>` +
+      ` ${sectores.length === 1 ? `en ${escaparHtml(sectores[0])}` : `en ${sectores.length} sectores`}`
+    : 'Todavía no hay nada listo para cargar.') +
+    (problemas ? ` · <span class="cw-resumen-problemas">${plural(problemas, 'renglón para revisar', 'renglones para revisar')}</span>` : '');
+
+  const yaContados = listos.filter(t => previos.has(claveSectorArticulo(t.sector, t.mtr_id))).length;
+  const repetidos = listos.filter(t => t.renglones.length > 1).length;
+  const avisos = [];
+  if (problemas) {
+    avisos.push(`<strong>${plural(problemas, 'renglón necesita', 'renglones necesitan')} que lo mires</strong>` +
+      'Elegí el artículo o completá la cantidad. Si un renglón no se entiende, corregilo en el mensaje. ' +
+      'Lo que quede sin resolver no se carga.');
+  }
+  if (repetidos) {
+    avisos.push(`<strong>${plural(repetidos, 'artículo aparece', 'artículos aparecen')} más de una vez</strong>` +
+      'Se suman las cantidades de todos sus renglones.');
+  }
+  if (yaContados) {
+    avisos.push(`<strong>${plural(yaContados, 'artículo ya estaba contado', 'artículos ya estaban contados')} en ese sector</strong>` +
+      'Abajo elegís si lo del mensaje reemplaza lo que había o se suma.');
+  }
+  $c('cw-avisos').innerHTML = avisos.map(a => `<div class="cx-aviso">${a}</div>`).join('');
+  $c('cw-modo').classList.toggle('hidden', !yaContados);
+
+  const btn = $c('cw-cargar');
+  btn.disabled = !listos.length;
+  btn.textContent = listos.length ? `Cargar ${plural(listos.length, 'artículo', 'artículos')}` : 'Cargar';
+}
+
+async function guardarCargaWsp() {
+  const inv = conteo.inventario;
+  if (!inv) return;
+  const { items } = conteo.wsp;
+  if (!totalesCargaWsp().size) return;
+  const sinResolver = items.filter(it => !estadoItemWsp(it).ok).length;
+  if (sinResolver && !confirm(`${plural(sinResolver, 'renglón queda', 'renglones quedan')} sin resolver y no se ` +
+    `${sinResolver === 1 ? 'carga' : 'cargan'}. ¿Cargar lo demás?`)) return;
+
+  const btn = $c('cw-cargar');
+  const error = $c('cw-error');
+  btn.disabled = true;
+  btn.textContent = 'Cargando…';
+  error.classList.add('hidden');
+  try {
+    // Con lo último de la base: otro pudo cargar algo en estos sectores mientras tanto
+    conteo.conteos = await getConteosInventario(inv.id);
+    const previos = new Map(conteo.conteos.map(c => [claveSectorArticulo(c.sector, c.mtr_id), c]));
+    const sumar = modoCargaWsp() === 'sumar';
+    const totales = [...totalesCargaWsp().entries()];
+    const filas = [];
+    totales.forEach(([clave, t]) => {
+      const previo = previos.get(clave);
+      const cantidad = sumar && previo ? previo.cantidad + t.cantidad : t.cantidad;
+      if (cantidad > CONTEO_MAX_CANTIDAD) throw new Error(`${conteo.porId.get(t.mtr_id)?.producto || t.mtr_id} pasaría de ${fmtNum(CONTEO_MAX_CANTIDAD)} unidades`);
+      if (!previo || previo.cantidad !== cantidad) filas.push({ mtr_id: t.mtr_id, sector: t.sector, cantidad });
+    });
+    if (filas.length) {
+      await guardarConteosVarios(inv.id, filas);
+      conteo.conteos = await getConteosInventario(inv.id);
+    }
+    const sectores = unicosEnOrden(totales.map(([, t]) => t.sector));
+    const unidades = totales.reduce((s, [, t]) => s + t.cantidad, 0);
+    showToast(filas.length
+      ? `Cargado: ${plural(totales.length, 'artículo', 'artículos')} (${fmtNum(unidades)} u.) en ` +
+        (sectores.length === 1 ? sectores[0] : `${sectores.length} sectores`)
+      : 'Sin cambios: ya estaba cargado así', filas.length ? 'success' : 'info');
+
+    $c('cw-texto').value = '';
+    conteo.wsp.ajustes.clear();
+    conteo.wsp.items = [];
+    conteo.wsp.ignorados = [];
+    closeModal('conteoWspModal');
+    // Queda a la vista el sector cargado (si fue uno solo)
+    if (sectores.length === 1 && sectores[0] !== conteo.sector) aplicarSector(sectores[0]);
+    renderResumenConteo();
+    renderListaSector();
+    if (conteo.abierto) armarGrillaConteo(conteo.abierto);
+  } catch (err) {
+    console.error('[Conteo] Error al cargar desde WhatsApp:', err);
+    error.textContent = 'No se pudo cargar: ' + err.message;
+    error.classList.remove('hidden');
+  } finally {
+    btn.textContent = 'Cargar';
+    if (conteo.wsp.items.length) actualizarRevisionWsp();
+  }
+}
+
+function iniciarEventosWsp() {
+  $c('conteo-btn-wsp').addEventListener('click', abrirCargaWsp);
+  $c('cw-texto').addEventListener('input', programarLecturaWsp);
+  $c('cw-sector').addEventListener('input', programarLecturaWsp);
+  $c('cw-cancelar').addEventListener('click', () => closeModal('conteoWspModal'));
+  $c('cw-cargar').addEventListener('click', guardarCargaWsp);
+  $c('cw-modo').addEventListener('change', actualizarRevisionWsp);
+
+  const filas = $c('cw-filas');
+  const itemDe = el => conteo.wsp.items[Number(el.closest('.cw-fila')?.dataset.i)];
+  filas.addEventListener('change', e => {
+    const item = itemDe(e.target);
+    if (!item) return;
+    if (e.target.classList.contains('cw-elegir')) {
+      item.variante = item.candidatos.find(v => v.mtr_id === e.target.value) || null;
+      item.incluir = true;
+      ajustarWsp(item, { mtrId: e.target.value, incluir: true });
+    } else if (e.target.classList.contains('cw-incluir')) {
+      item.incluir = e.target.checked;
+      ajustarWsp(item, { incluir: item.incluir });
+    } else return;
+    actualizarRevisionWsp();
+  });
+  filas.addEventListener('input', e => {
+    if (!e.target.classList.contains('cw-cant')) return;
+    const item = itemDe(e.target);
+    const limpio = e.target.value.replace(/\D/g, ''); // solo números
+    if (limpio !== e.target.value) e.target.value = limpio;
+    item.cantidadTexto = limpio;
+    item.incluir = true;
+    ajustarWsp(item, { cantidad: limpio, incluir: true });
+    actualizarRevisionWsp();
+  });
+  filas.addEventListener('focusin', e => {
+    if (e.target.classList?.contains('cw-cant')) e.target.select();
+  });
+}
+
 /* ---------- Eventos (se conectan una sola vez) ---------- */
 
 function iniciarEventosConteo() {
@@ -3777,6 +4882,8 @@ function iniciarEventosConteo() {
     const btn = e.target.closest('[data-clave]');
     if (btn) abrirProductoConteo(btn.dataset.clave);
   });
+
+  iniciarEventosWsp(); // «Cargar desde WhatsApp»
 
   prepararZonaPlanilla('conteo-planilla-zona', 'conteo-planilla-input', cargarPlanillaCatalogo);
   prepararZonaPlanilla('conteo-excel-zona', 'conteo-excel-input', prepararExcelMTR);
