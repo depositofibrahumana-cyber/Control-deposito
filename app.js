@@ -3255,10 +3255,14 @@ function calcularSubidaMTR({ pendientes, indice, movimientos, propios, descontar
     const movido = despues.reduce((s, m) => s + m.cantidad, 0);
     const entreSectores = p.filas.length > 1
       ? movs.filter(m => m.t > tPrimero && m.t <= tRef).reduce((s, m) => s + m.cantidad, 0) : 0;
+    // Lo cargado en MTR al artículo entero, sin talle ni color: no se puede repartir, solo se avisa
+    const sinTalle = api.variante_id
+      ? (porClave.get(`p${enMtr.producto?.producto_id}`) || []).filter(m => m.t > tRef).reduce((s, m) => s + m.cantidad, 0) : 0;
+    const dadoDeBaja = api.variante_id ? (enMtr.activa === false || enMtr.producto?.activo === false) : enMtr.activo === false;
     const bruto = p.total + (descontar ? movido : 0);
     items.push({
       ...p, art, api, etiqueta: enMtr.etiqueta || '',
-      movido, detalleMovido: resumenMovidos(despues), entreSectores,
+      movido, detalleMovido: resumenMovidos(despues), entreSectores, sinTalle, dadoDeBaja,
       queda: Math.max(0, bruto), negativo: bruto < 0
     });
   });
@@ -3362,7 +3366,8 @@ async function prepararSubidaMTR() {
     mostrarPasoMTR('cargando', 'Conectando con MTR…');
     if (!conteo.mtr.estado) conteo.mtr.estado = await llamarMTR('estado');
     if (!vigente()) return;
-    const depositos = (conteo.mtr.estado.depositos || []).filter(d => d.activo);
+    // Los depósitos donde se puede contar: activos y no «en tránsito» (eso no está en ningún estante)
+    const depositos = (conteo.mtr.estado.depositos || []).filter(d => d.activo && d.tipo !== 'transito');
     if (!depositos.length) throw errorConCodigo('sin_deposito', 'MTR no devolvió ningún depósito activo.');
     const depositoId = elegirDepositoMTR(depositos);
 
@@ -3493,6 +3498,19 @@ function renderSubidaMTR() {
   if (corridos.length) {
     avisos.push(`<div class="cx-aviso"><strong>Se movieron entre un sector y otro</strong>
       Están en varios sectores y hubo movimientos en MTR entre los conteos: el total puede estar corrido. ${lista(corridos, i => ` (${conSigno(i.entreSectores)})`)}.</div>`);
+  }
+  // Uno por artículo (varios talles del mismo artículo cuentan una vez)
+  const porProducto = arr => [...new Map(arr.map(i => [conteo.productoDeId.get(i.mtr_id)?.clave || i.mtr_id, i])).values()];
+  const sinTalle = porProducto(sub.items.filter(i => i.sinTalle));
+  if (sinTalle.length) {
+    avisos.push(`<div class="cx-aviso"><strong>Hubo movimientos en MTR sin talle ni color</strong>
+      Después de contar se cargó stock al artículo entero, sin decir de qué talle, así que no se descuenta.
+      Revisalos: ${lista(sinTalle, i => ` (${conSigno(i.sinTalle)})`)}.</div>`);
+  }
+  const deBaja = porProducto(sub.items.filter(i => i.dadoDeBaja));
+  if (deBaja.length) {
+    avisos.push(`<div class="cx-aviso"><strong>${plural(deBaja.length, 'artículo está dado de baja', 'artículos están dados de baja')} en MTR</strong>
+      Se suben igual; si MTR no acepta el ajuste, figura en la tabla: ${lista(deBaja)}.</div>`);
   }
   if (sub.incompleto) {
     avisos.push(`<div class="cx-aviso"><strong>MTR devolvió demasiados movimientos</strong>

@@ -247,9 +247,15 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     Esto resuelve las ventas entre el conteo y la subida (el Excel las pisa). Ver
     `supabase/functions/mtr-stock/DEPLOY.md`. API: https://app.mtrpymes.com.ar/docs/api.
     **Instalado el 15/12/2026:** token en Supabase (`MTR_API_TOKEN`), migración corrida y función
-    desplegada (mismo SHA-256 que el repo). **Pendiente:** la primera prueba con un admin y datos
-    reales (hasta ahí solo se probó con MTR simulado y desde afuera): abrir «Subir a MTR» y revisar
-    el renglón de coincidencia del catálogo, «MTR ahora» y el depósito antes de aplicar.
+    desplegada (mismo SHA-256 que el repo).
+    **Prueba real (16/12/2026, admin, solo lectura):** depósitos OK («Depósito principal» = id 6,
+    el default); de los 3.265 artículos de la planilla coinciden 3.156 en ID, código, talle y color.
+    Los 109 restantes son 37 artículos dados de baja en MTR: la API los excluye salvo
+    `incluir_inactivos`, que la función ahora pide. Movimientos OK (fechas UTC, del más nuevo al más
+    viejo; los que no traen variante son de artículos sin talles, salvo ajustes manuales cargados al
+    artículo entero, que la revisión avisa). MTR no trae códigos de barras de las variantes.
+    **Pendiente:** al token le faltaba `stock:write` (sin eso MTR no deja ni probar el ajuste) y no
+    había conteos para probar la revisión de punta a punta.
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
     `permiso_stock`); terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).

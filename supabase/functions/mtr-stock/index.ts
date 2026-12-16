@@ -225,7 +225,8 @@ async function estado() {
 }
 
 async function catalogo() {
-  const { filas, completo } = await todasLasPaginas("/productos", {});
+  // También los dados de baja: la planilla de MTR los trae (con stock) y se pueden haber contado
+  const { filas, completo } = await todasLasPaginas("/productos", { incluir_inactivos: "true" });
   const productos = filas.map((p: Json) => ({
     producto_id: p.producto_id,
     codigo: p.codigo ?? null,
