@@ -297,7 +297,9 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     función `inventario_cambiar_sector` de una sola vez. Como el total de cada artículo no cambia,
     **no** lo deja pendiente de subir a MTR ni le cambia la fecha de conteo: la función avisa a los
     triggers con la marca de transacción `inventario.mover_sector`. Al juntar, queda subido solo si
-    las dos partes lo estaban, con la fecha más reciente.
+    las dos partes lo estaban, con la fecha más reciente. **Instalada el 16/12/2026**, probada en la
+    base con datos que se revirtieron: junta y suma, conserva fecha y estado, normaliza espacios,
+    rechaza nombre vacío y usuario sin permiso; un cambio de sector común sigue dejándolo pendiente.
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
     `permiso_stock`); terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).
