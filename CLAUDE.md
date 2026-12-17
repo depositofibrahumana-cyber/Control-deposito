@@ -255,8 +255,13 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     `incluir_inactivos`, que la función ahora pide (verificado: con eso coinciden los 3.265). Movimientos OK (fechas UTC, del más nuevo al más
     viejo; los que no traen variante son de artículos sin talles, salvo ajustes manuales cargados al
     artículo entero, que la revisión avisa). MTR no trae códigos de barras de las variantes.
-    **Pendiente:** al token le faltaba `stock:write` (sin eso MTR no deja ni probar el ajuste) y no
-    había conteos para probar la revisión de punta a punta.
+    **Token con `stock:write` desde el 17/12/2026.** Probado ese día en la web publicada (admin, sin
+    aplicar): con 299 artículos contados, la revisión llega hasta la prueba de MTR (coinciden 3.262 de
+    3.265 artículos de la planilla). **Problema abierto:** MTR acepta hasta 1000 unidades de diferencia
+    por renglón y valida cada tanda de 50 entera: 11 artículos que pasaban ese tope hicieron rechazar
+    5 tandas (249 artículos, «N de 50 renglones tienen un problema»). La función se queda solo con el
+    mensaje del error de MTR y descarta el resto de la respuesta; la documentación no dice cómo viene
+    el detalle por renglón (ni el formato de `GET /stock`).
   - **Cargar desde WhatsApp** (botón «Pegar de WhatsApp» en «Contar»; secciones «Cargar desde
     WhatsApp» de `app.js`). Los que cuentan mandan lo contado por WhatsApp, cada uno a su manera; se
     pega el mensaje (o varios juntos) y se lee renglón por renglón **en el navegador** (sin servicios
