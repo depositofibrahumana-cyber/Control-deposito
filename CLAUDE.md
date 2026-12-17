@@ -314,7 +314,10 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     inventario terminado (trigger `inv_conteo_inventario_abierto`): si alguien tenía la página abierta
     desde antes, la web avisa y muestra el inventario actual (`avisarSiInventarioTerminado`).
     Sin la migración, el historial muestra lo contado pero no las correcciones.
-    **Pendiente:** correr la migración en Supabase (todavía no está instalada).
+    **Instalada el 17/12/2026** (mismo SHA-256 que el repo): los 280 conteos que había entraron como
+    `cargado`. Probada en la base como admin con datos que se revirtieron: anota cargar, corregir,
+    juntar, mover y borrar con el usuario; marcar subido no anota; nadie escribe ni borra el registro;
+    en un inventario terminado se rechazan cargar, corregir, borrar, cambiar sector y marcar subido.
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
     `permiso_stock`) y solo en un inventario abierto; terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).
