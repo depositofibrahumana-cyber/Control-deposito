@@ -79,6 +79,7 @@ si hay sesión, el `access_token` del usuario.
 | `inventario_articulos` | Catálogo de MTR copiado de su planilla (clave: ID de MTR, V…/P…). |
 | `inventario_conteos` | Lo contado: artículo + sector + cantidad, con estado de subida a MTR. |
 | `inventario_ajustes_mtr` | Cada ajuste que la web mandó a MTR por la API (lo escribe `mtr-stock`). |
+| `inventario_conteos_historial` | Cada carga, corrección, borrado o cambio de sector de un conteo (lo escribe un trigger). |
 
 > Los **envíos** del día NO salen de una tabla: se cuentan en vivo desde Drive (Edge Function), que
 > además guarda cada conteo en `envios_diarios` para el historial. Lo que sí vive en `jornadas`
@@ -300,8 +301,22 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     las dos partes lo estaban, con la fecha más reciente. **Instalada el 16/12/2026**, probada en la
     base con datos que se revirtieron: junta y suma, conserva fecha y estado, normaliza espacios,
     rechaza nombre vacío y usuario sin permiso; un cambio de sector común sigue dejándolo pendiente.
+  - **Historial de conteos** (sección «Historial de conteos» al pie de la vista Conteo y de `app.js`;
+    migración `20261217_inventario_historial.sql`). Se busca un artículo (código, nombre, SKU o ID) y
+    muestra, inventario por inventario (el abierto y los terminados), cada talle y color con su sector,
+    cantidad, fecha, quién y si se subió a MTR; abajo, «Ver cada carga y corrección». Se ve aunque no
+    haya inventario abierto. Lo último de cada sector sale de `inventario_conteos` (terminar un
+    inventario nunca lo borró); el registro de cambios, de `inventario_conteos_historial`, que llena el
+    trigger `inv_conteo_historial` (security definer; nadie lo edita ni lo borra desde la web) con
+    `cargado`, `cambiado`, `borrado`, `movido` y `juntado` (estos dos, de «Cambiar nombre»: la función
+    avisa el sector nuevo con `inventario.sector_destino`). Lo contado antes de instalarla entra como
+    `cargado` con la fecha de su último cambio. La misma migración no deja cambiar nada de un
+    inventario terminado (trigger `inv_conteo_inventario_abierto`): si alguien tenía la página abierta
+    desde antes, la web avisa y muestra el inventario actual (`avisarSiInventarioTerminado`).
+    Sin la migración, el historial muestra lo contado pero no las correcciones.
+    **Pendiente:** correr la migración en Supabase (todavía no está instalada).
   - Permisos (RLS): leer, cualquier logueado; cargar/editar/borrar, `puede_contar()` (admin o
-    `permiso_stock`); terminar un inventario, solo `es_admin()`.
+    `permiso_stock`) y solo en un inventario abierto; terminar un inventario, solo `es_admin()`.
 - El parser de `andreani-listado` soporta el formato de etiqueta viejo y el nuevo (julio 2026).
   Si Andreani vuelve a cambiar el diseño, el Excel sale vacío: usar el modo `debug` de la función
   para ver el texto crudo y ajustar el parser (ver su `DEPLOY.md`).

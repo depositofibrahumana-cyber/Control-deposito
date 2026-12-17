@@ -2362,6 +2362,93 @@ html:has(#conteo-producto:not(.hidden)),
 
 .conteo-tabla td:last-child { text-align: right; }
 
+/* Historial de conteos: un artículo, inventario por inventario */
+.conteo-busqueda--sola {
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 560px;
+}
+
+.ch-inventario + .ch-inventario {
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.ch-inventario-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-3);
+}
+
+.ch-inventario-head h4 {
+  margin: 0;
+  font-size: 15px;
+  color: var(--text-primary);
+}
+
+.ch-inventario-estado {
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+.ch-inventario-resumen {
+  margin: var(--space-1) 0 var(--space-3);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+.ch-tabla .ch-cantidad {
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 600;
+}
+
+.ch-cambios {
+  margin-top: var(--space-3);
+  font-size: var(--text-small);
+  color: var(--text-secondary);
+}
+
+.ch-cambios summary {
+  cursor: pointer;
+  padding: var(--space-1) 0;
+  font-weight: 500;
+  border-radius: var(--radius-sm);
+}
+
+.ch-cambios summary:hover { color: var(--text-primary); }
+.ch-cambios summary:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+.ch-cambios ol {
+  list-style: none;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  line-height: 1.5;
+}
+
+.ch-cambios li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.ch-cambios time {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: var(--text-caption);
+  padding-top: 1px;
+}
+
+.ch-cambios strong,
+.ch-cambios .ch-art { color: var(--text-primary); }
+
+@media (max-width: 768px) {
+  .ch-cambios li { grid-template-columns: 1fr; gap: 0; }
+}
+
 /* Zona para soltar la planilla: es un <label> del input (se puede usar con teclado) */
 .conteo-zona {
   display: flex;

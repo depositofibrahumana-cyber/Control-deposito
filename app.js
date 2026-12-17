@@ -2220,6 +2220,7 @@ const conteo = {
   mtr: { estado: null, catalogo: null, catalogoEn: 0, turno: 0 }, // datos de la API de MTR
   wsp: { items: [], ignorados: [], ajustes: new Map(), espera: 0 }, // «Cargar desde WhatsApp»
   wspIndice: null,           // lo que usa el lector de mensajes (se arma con el catálogo)
+  hist: { resultados: [], abierto: null, turno: 0 }, // «Historial de conteos»
   listo: false,              // ya se cargó una vez el catálogo
   eventos: false             // eventos de la vista ya conectados
 };
@@ -2243,6 +2244,15 @@ const fechaHoraCorta = iso => new Date(iso).toLocaleString('es-AR', { day: '2-di
 // Enter de verdad (no el que confirma un texto en un teclado con IME)
 const esEnter = e => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229;
 
+// La base no deja cambiar un inventario terminado (migración 20261217). Pasa si alguien tenía la
+// página abierta desde antes de que el admin lo terminara: se avisa y se trae el inventario actual.
+function avisarSiInventarioTerminado(err) {
+  if (!/inventario ya está terminado/i.test(err?.message || '')) return false;
+  showToast('Ese inventario ya se terminó: no se guardó. Ahora se ve el inventario actual.', 'error');
+  cargarConteo({ catalogo: false });
+  return true;
+}
+
 async function abrirConteo() {
   iniciarEventosConteo();
   await cargarConteo();
@@ -2261,6 +2271,7 @@ async function cargarConteo({ catalogo = !conteo.listo } = {}) {
     conteo.conteos = inv ? await getConteosInventario(inv.id) : [];
     conteo.listo = true;
     renderConteo();
+    refrescarHistorialConteo();
   } catch (err) {
     console.error('[Conteo]', err);
     const falta = /inventari/i.test(err.message) && /(does not exist|schema cache|404)/i.test(err.message);
@@ -2303,6 +2314,8 @@ function renderConteo() {
 
   ['conteo-acciones', 'conteo-panel', 'conteo-contar', 'conteo-lista-sec']
     .forEach(id => $c(id).classList.toggle('hidden', !listo));
+  // El historial se puede consultar aunque no haya un inventario abierto
+  $c('conteo-historial-sec').classList.toggle('hidden', !hayCatalogo);
   vacio.classList.toggle('hidden', listo);
   $c('conteo-btn-terminar').classList.toggle('hidden', !(inv && currentProfile?.is_admin));
   $c('conteo-titulo').textContent = inv ? inv.nombre : 'Conteo de inventario';
@@ -2455,31 +2468,60 @@ function buscarProductosConteo(texto) {
   return encontrados.map(e => e.p);
 }
 
-function renderResultadosConteo() {
-  const cont = $c('conteo-resultados');
-  const texto = $c('conteo-buscar').value;
-  conteo.resultados = buscarProductosConteo(texto);
-  if (!texto.trim()) {
-    cont.innerHTML = '';
-    return;
+const textoVariantes = p => (p.variantes.length === 1 ? 'Único' : `${p.variantes.length} variantes`);
+
+// Lista de artículos encontrados (la usan «Contar» y el historial). meta(p): lo de la derecha.
+function htmlResultadosProductos(texto, lista, meta = textoVariantes) {
+  if (!texto.trim()) return '';
+  if (!lista.length) {
+    return `<p class="conteo-resultados-nota">No hay artículos con «${escaparHtml(texto.trim())}». Probá con el código o parte del nombre.</p>`;
   }
-  if (!conteo.resultados.length) {
-    cont.innerHTML = `<p class="conteo-resultados-nota">No hay artículos con «${escaparHtml(texto.trim())}». Probá con el código o parte del nombre.</p>`;
-    return;
-  }
-  const contadosAca = new Set(conteo.conteos.filter(c => c.sector === conteo.sector).map(c => c.mtr_id));
-  const resto = conteo.resultados.length - CONTEO_MAX_RESULTADOS;
-  cont.innerHTML = conteo.resultados.slice(0, CONTEO_MAX_RESULTADOS).map(p => {
-    const n = p.variantes.length;
-    const yaAca = p.variantes.filter(v => contadosAca.has(v.mtr_id)).length;
-    const meta = yaAca ? `<strong>${yaAca} de ${n} contados acá</strong>` : (n === 1 ? 'Único' : `${n} variantes`);
-    return `
+  const resto = lista.length - CONTEO_MAX_RESULTADOS;
+  return lista.slice(0, CONTEO_MAX_RESULTADOS).map(p => `
       <button type="button" class="conteo-resultado" data-clave="${escaparHtml(p.clave)}">
         <span class="cr-codigo">${escaparHtml(p.codigo || '—')}</span>
         <span class="cr-nombre">${escaparHtml(p.producto)}</span>
-        <span class="cr-meta">${meta}</span>
-      </button>`;
-  }).join('') + (resto > 0 ? `<p class="conteo-resultados-nota">Y ${fmtNum(resto)} más: escribí algo más preciso.</p>` : '');
+        <span class="cr-meta">${meta(p)}</span>
+      </button>`).join('') +
+    (resto > 0 ? `<p class="conteo-resultados-nota">Y ${fmtNum(resto)} más: escribí algo más preciso.</p>` : '');
+}
+
+function renderResultadosConteo() {
+  const texto = $c('conteo-buscar').value;
+  conteo.resultados = buscarProductosConteo(texto);
+  const contadosAca = new Set(conteo.conteos.filter(c => c.sector === conteo.sector).map(c => c.mtr_id));
+  $c('conteo-resultados').innerHTML = htmlResultadosProductos(texto, conteo.resultados, p => {
+    const yaAca = p.variantes.filter(v => contadosAca.has(v.mtr_id)).length;
+    return yaAca ? `<strong>${yaAca} de ${p.variantes.length} contados acá</strong>` : textoVariantes(p);
+  });
+}
+
+// Buscador de artículos: escribir filtra, Enter abre el primero y las flechas recorren la lista
+function conectarBuscadorProductos(input, cont, { render, resultados, abrir }) {
+  input.addEventListener('input', render);
+  input.addEventListener('keydown', e => {
+    if (esEnter(e)) {
+      e.preventDefault();
+      const primero = resultados()[0];
+      if (primero) abrir(primero.clave);
+    } else if (e.key === 'ArrowDown') {
+      const btn = cont.querySelector('.conteo-resultado');
+      if (btn) { e.preventDefault(); btn.focus(); }
+    }
+  });
+  cont.addEventListener('click', e => {
+    const btn = e.target.closest('.conteo-resultado');
+    if (btn) abrir(btn.dataset.clave);
+  });
+  cont.addEventListener('keydown', e => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const botones = [...cont.querySelectorAll('.conteo-resultado')];
+    const i = botones.indexOf(document.activeElement);
+    if (i < 0) return;
+    e.preventDefault();
+    if (e.key === 'ArrowUp' && i === 0) input.focus();
+    else botones[Math.min(botones.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))].focus();
+  });
 }
 
 /* ---------- Grilla de un artículo ---------- */
@@ -2668,9 +2710,11 @@ async function guardarConteoProducto() {
     renderResumenConteo();
     renderListaSector();
     enfocarBuscadorConteo();
+    refrescarHistorialConteo();
   } catch (err) {
     console.error('[Conteo] Error al guardar:', err);
-    error.textContent = 'No se pudo guardar: ' + err.message;
+    error.textContent = avisarSiInventarioTerminado(err)
+      ? 'Ese inventario ya se terminó: no se guardó.' : 'No se pudo guardar: ' + err.message;
     error.classList.remove('hidden');
   } finally {
     btn.disabled = false;
@@ -2797,16 +2841,220 @@ async function guardarCambioSector(e) {
     renderListaSector();
     showToast(`Listo: lo de «${de}» ahora está en «${a}»` +
       (r?.sumados ? ` (${plural(r.sumados, 'artículo sumado', 'artículos sumados')})` : ''));
+    refrescarHistorialConteo();
   } catch (err) {
     console.error('[Conteo] Error al cambiar el sector:', err);
-    error.textContent = /inventario_cambiar_sector|PGRST202|Could not find the function/i.test(err.message)
-      ? 'Falta instalar el cambio en Supabase (migración 20261216_inventario_cambiar_sector.sql).'
-      : 'No se pudo cambiar el nombre: ' + err.message;
+    error.textContent = avisarSiInventarioTerminado(err) ? 'Ese inventario ya se terminó: no se cambió nada.'
+      : /inventario_cambiar_sector|PGRST202|Could not find the function/i.test(err.message)
+        ? 'Falta instalar el cambio en Supabase (migración 20261216_inventario_cambiar_sector.sql).'
+        : 'No se pudo cambiar el nombre: ' + err.message;
     error.classList.remove('hidden');
   } finally {
     btn.textContent = 'Cambiar nombre';
     actualizarAvisoSector();
   }
+}
+
+/* ---------- Historial de conteos ----------
+  Se busca un artículo y se ve cuánto se contó de cada talle y color, en qué sector, quién y
+  cuándo, en el inventario abierto y en los terminados (más allá de que se haya bajado el Excel o
+  subido a MTR). Lo último de cada sector sale de inventario_conteos; cada carga, corrección,
+  borrado o cambio de nombre del sector, de inventario_conteos_historial, que completa sola la
+  base (migración 20261217). Es solo para consultar: no cambia nada. */
+
+// «16/12/26 10:32»: con año, porque el historial junta inventarios de distintos años
+function fechaHoraConAnio(iso) {
+  const d = new Date(iso);
+  return `${d.toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit', year: '2-digit' })} ` +
+    d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+}
+
+function nombreDeUsuario(id) {
+  if (!id) return '';
+  return nombresUsuarios[id] || (id === currentUser?.id ? (currentUser.email || '').split('@')[0] : '');
+}
+
+function renderResultadosHistorial() {
+  const texto = $c('ch-buscar').value;
+  conteo.hist.resultados = buscarProductosConteo(texto);
+  $c('ch-resultados').innerHTML = htmlResultadosProductos(texto, conteo.hist.resultados);
+}
+
+function cabeceraHistorial(p) {
+  const telas = unirSinRepetir(p.variantes.map(v => v.tela));
+  const detalle = [p.codigo && `Código ${p.codigo}`, telas.join(', ')].filter(Boolean).join(' · ');
+  return `
+    <div class="conteo-producto-head">
+      <div>
+        <strong>${escaparHtml(p.producto)}</strong>
+        <span class="conteo-producto-meta">${escaparHtml(detalle)}</span>
+      </div>
+      <button type="button" class="btn-small" data-ch="cerrar">Cerrar</button>
+    </div>`;
+}
+
+// silencioso: vuelve a traerlo sin mostrar «Buscando…» (después de guardar o refrescar)
+async function abrirHistorialProducto(clave, { foco = true, silencioso = false } = {}) {
+  const p = conteo.productoPorClave.get(clave);
+  if (!p) return;
+  const h = conteo.hist;
+  const turno = ++h.turno;
+  h.abierto = p;
+  const panel = $c('ch-detalle');
+  if (!silencioso) {
+    $c('ch-resultados').innerHTML = ''; // la lista vuelve a aparecer si se sigue escribiendo
+    panel.innerHTML = cabeceraHistorial(p) + '<p class="conteo-nota">Buscando lo contado…</p>';
+    panel.classList.remove('hidden');
+    if (foco) panel.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+  try {
+    const ids = p.variantes.map(v => v.mtr_id);
+    const [inventarios, conteos, cambios, nombres] = await Promise.all([
+      getInventarios(),
+      getConteosDeArticulos(ids),
+      // Sin la migración 20261217 se ve igual lo contado, pero no las correcciones
+      getHistorialDeArticulos(ids).catch(err => {
+        if (/inventario_conteos_historial/i.test(err.message)) return null;
+        throw err;
+      }),
+      Object.keys(nombresUsuarios).length ? null : getNombresUsuarios().catch(() => null)
+    ]);
+    if (turno !== h.turno) return; // mientras tanto se abrió otro
+    if (nombres) nombresUsuarios = nombres;
+    panel.innerHTML = cabeceraHistorial(p) + htmlHistorialProducto(p, inventarios, conteos, cambios);
+  } catch (err) {
+    if (turno !== h.turno) return;
+    console.error('[Conteo] Error al traer el historial:', err);
+    if (silencioso) return; // queda lo que se estaba viendo
+    panel.innerHTML = cabeceraHistorial(p) +
+      `<p class="campo-error" role="alert">No se pudo traer el historial: ${escaparHtml(err.message)}</p>`;
+  }
+}
+
+function cerrarHistorialProducto() {
+  conteo.hist.abierto = null;
+  conteo.hist.turno++;
+  const panel = $c('ch-detalle');
+  panel.classList.add('hidden');
+  panel.innerHTML = '';
+  $c('ch-buscar').focus({ preventScroll: true });
+}
+
+// Si hay un artículo abierto en el historial, lo vuelve a traer (después de cargar o corregir)
+function refrescarHistorialConteo() {
+  const p = conteo.hist.abierto;
+  if (p) abrirHistorialProducto(p.clave, { foco: false, silencioso: true });
+}
+
+// Si lo contado está subido a MTR. En un inventario terminado, lo que no se subió ya no se va a subir.
+function estadoMtrHistorial(c, abierto) {
+  if (c.subido_en) return '<span class="badge subido">Subido</span>';
+  if (abierto) return '<span class="badge pendiente">Falta subir</span>';
+  if (seSubio(c)) return `<span class="badge ocasional">Se subió ${fmtNum(c.subido_cantidad)}</span>`;
+  return '<span class="badge ocasional">No se subió</span>';
+}
+
+// Un renglón del registro de cambios, en palabras
+function textoCambioConteo(h) {
+  const s = t => `«${escaparHtml(t)}»`;
+  const u = n => `${fmtNum(n)} u.`;
+  switch (h.accion) {
+    case 'cargado':  return `contó ${u(h.cantidad)} en ${s(h.sector)}`;
+    case 'cambiado': return h.sector_antes
+      ? `lo pasó de ${s(h.sector_antes)} a ${s(h.sector)}: ${fmtNum(h.cantidad_antes)} → ${u(h.cantidad)}`
+      : `corrigió ${s(h.sector)}: ${fmtNum(h.cantidad_antes)} → ${u(h.cantidad)}`;
+    case 'borrado':  return `borró lo contado en ${s(h.sector)} (había ${u(h.cantidad_antes)})`;
+    case 'movido':   return `le cambió el nombre al sector ${s(h.sector_antes)}: ahora es ${s(h.sector)} (${u(h.cantidad)})`;
+    case 'juntado':  return `juntó ${s(h.sector_antes)} con ${s(h.sector)}: ${h.cantidad === 1 ? 'se sumó' : 'se sumaron'} ${u(h.cantidad)}`;
+    default:         return escaparHtml(h.accion);
+  }
+}
+
+function htmlHistorialProducto(p, inventarios, conteos, cambios) {
+  const porInventario = new Map();
+  const grupo = id => {
+    if (!porInventario.has(id)) porInventario.set(id, { conteos: [], cambios: [] });
+    return porInventario.get(id);
+  };
+  conteos.forEach(c => grupo(c.inventario_id).conteos.push(c));
+  (cambios || []).forEach(c => grupo(c.inventario_id).cambios.push(c));
+  if (!porInventario.size) {
+    return '<p class="conteo-nota ch-vacio">Este artículo no se contó en ningún inventario.</p>';
+  }
+
+  const orden = new Map(p.variantes.map((v, i) => [v.mtr_id, i]));
+  const variante = id => {
+    const a = conteo.porId.get(id);
+    return (a && textoVariante(a)) || (p.variantes.length === 1 ? 'Único' : id);
+  };
+  // Quién dejó cada cantidad como está: el último cambio anotado de esa fila (si no, quien la cargó)
+  const ultimoPor = new Map();
+  (cambios || []).forEach(c => ultimoPor.set(c.conteo_id, c.hecho_por));
+
+  // Del más nuevo al más viejo; al final, si hubiera, los de un inventario que ya no existe
+  const conocidos = new Map(inventarios.map(i => [i.id, i]));
+  const ids = [
+    ...inventarios.map(i => i.id).filter(id => porInventario.has(id)),
+    ...[...porInventario.keys()].filter(id => !conocidos.has(id))
+  ];
+
+  const bloques = ids.map(id => {
+    const inv = conocidos.get(id);
+    const abierto = !!inv && !inv.cerrado_en;
+    const { conteos: cs, cambios: hs } = porInventario.get(id);
+    cs.sort((a, b) => (orden.get(a.mtr_id) ?? 1e9) - (orden.get(b.mtr_id) ?? 1e9) ||
+      a.sector.localeCompare(b.sector, 'es', { numeric: true }));
+    const sectores = new Set(cs.map(c => c.sector)).size;
+    const estado = !inv ? 'Inventario borrado'
+      : abierto ? `En curso · empezado el ${fechaCorta(inv.creado_en)}` : `Terminado el ${fechaCorta(inv.cerrado_en)}`;
+    const resumen = cs.length
+      ? `${plural(sumaCantidades(cs), 'unidad', 'unidades')} en ${plural(sectores, 'sector', 'sectores')}`
+      : 'No quedó nada contado: se borró lo que se había cargado.';
+
+    const tabla = cs.length ? `
+      <div class="table-container">
+        <table class="data-table table-cards ch-tabla">
+          <thead><tr>
+            <th>Talle y color</th><th>Sector</th><th>Cantidad</th><th>Contado</th><th>Por</th><th>MTR</th>
+          </tr></thead>
+          <tbody>${cs.map(c => `
+            <tr>
+              <td class="cell-title">${escaparHtml(variante(c.mtr_id))}</td>
+              <td data-label="Sector">${escaparHtml(c.sector)}</td>
+              <td data-label="Cantidad"><span class="ch-cantidad">${fmtNum(c.cantidad)}</span></td>
+              <td data-label="Contado">${fechaHoraConAnio(c.actualizado_en)}</td>
+              <td data-label="Por">${escaparHtml(nombreDeUsuario(ultimoPor.get(c.id) ?? c.creado_por) || '—')}</td>
+              <td data-label="MTR">${estadoMtrHistorial(c, abierto)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>` : '';
+
+    const lineas = hs.map(h => {
+      const quien = nombreDeUsuario(h.hecho_por) || 'Alguien';
+      const art = p.variantes.length > 1 ? `<span class="ch-art">${escaparHtml(variante(h.mtr_id))}</span>: ` : '';
+      return `<li><time datetime="${escaparHtml(h.hecho_en)}">${fechaHoraConAnio(h.hecho_en)}</time>
+        <span>${art}<strong>${escaparHtml(quien)}</strong> ${textoCambioConteo(h)}</span></li>`;
+    }).join('');
+    const detalle = hs.length ? `
+      <details class="ch-cambios"${cs.length ? '' : ' open'}>
+        <summary>Ver cada carga y corrección (${fmtNum(hs.length)})</summary>
+        <ol>${lineas}</ol>
+      </details>` : '';
+
+    return `
+      <div class="ch-inventario">
+        <div class="ch-inventario-head">
+          <h4>${escaparHtml(inv ? inv.nombre : 'Inventario')}</h4>
+          <span class="ch-inventario-estado">${escaparHtml(estado)}</span>
+        </div>
+        <p class="ch-inventario-resumen">${escaparHtml(resumen)}</p>
+        ${tabla}${detalle}
+      </div>`;
+  }).join('');
+
+  return bloques + (cambios ? '' : '<p class="conteo-nota">Las correcciones se van a ver cuando se instale en ' +
+    'Supabase la migración 20261217_inventario_historial.sql.</p>');
 }
 
 /* ---------- Inventario ---------- */
@@ -4909,9 +5157,11 @@ async function guardarCargaWsp() {
     renderResumenConteo();
     renderListaSector();
     if (conteo.abierto) armarGrillaConteo(conteo.abierto);
+    refrescarHistorialConteo();
   } catch (err) {
     console.error('[Conteo] Error al cargar desde WhatsApp:', err);
-    error.textContent = 'No se pudo cargar: ' + err.message;
+    error.textContent = avisarSiInventarioTerminado(err)
+      ? 'Ese inventario ya se terminó: no se cargó nada.' : 'No se pudo cargar: ' + err.message;
     error.classList.remove('hidden');
   } finally {
     btn.textContent = 'Cargar';
@@ -5021,30 +5271,20 @@ function iniciarEventosConteo() {
     if (sector.value.trim() && aplicarSector(sector.value)) $c('conteo-buscar').focus();
   });
 
-  const buscar = $c('conteo-buscar');
-  const resultados = $c('conteo-resultados');
-  buscar.addEventListener('input', renderResultadosConteo);
-  buscar.addEventListener('keydown', e => {
-    if (esEnter(e)) {
-      e.preventDefault();
-      if (conteo.resultados[0]) abrirProductoConteo(conteo.resultados[0].clave);
-    } else if (e.key === 'ArrowDown') {
-      const primero = resultados.querySelector('.conteo-resultado');
-      if (primero) { e.preventDefault(); primero.focus(); }
-    }
+  conectarBuscadorProductos($c('conteo-buscar'), $c('conteo-resultados'), {
+    render: renderResultadosConteo,
+    resultados: () => conteo.resultados,
+    abrir: clave => abrirProductoConteo(clave)
   });
-  resultados.addEventListener('click', e => {
-    const btn = e.target.closest('.conteo-resultado');
-    if (btn) abrirProductoConteo(btn.dataset.clave);
+
+  // Historial de conteos
+  conectarBuscadorProductos($c('ch-buscar'), $c('ch-resultados'), {
+    render: renderResultadosHistorial,
+    resultados: () => conteo.hist.resultados,
+    abrir: clave => abrirHistorialProducto(clave)
   });
-  resultados.addEventListener('keydown', e => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    const botones = [...resultados.querySelectorAll('.conteo-resultado')];
-    const i = botones.indexOf(document.activeElement);
-    if (i < 0) return;
-    e.preventDefault();
-    if (e.key === 'ArrowUp' && i === 0) buscar.focus();
-    else botones[Math.min(botones.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1))].focus();
+  $c('ch-detalle').addEventListener('click', e => {
+    if (e.target.closest('[data-ch="cerrar"]')) cerrarHistorialProducto();
   });
 
   const form = $c('conteo-producto');

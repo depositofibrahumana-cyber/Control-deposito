@@ -462,6 +462,30 @@ async function marcarConteosSubidos(inventarioId, mtrIds, hasta) {
   });
 }
 
+// ── Historial de conteos (migración 20261217_inventario_historial.sql) ──
+
+// Todos los inventarios (el abierto y los terminados), del más nuevo al más viejo
+async function getInventarios() {
+  return sbFetchTodo('inventarios?select=id,nombre,creado_en,cerrado_en&order=creado_en.desc,id.asc');
+}
+
+// Filtro "in" de PostgREST con cada valor entre comillas (por si alguno trae coma o paréntesis)
+const filtroEnLista = valores => `in.(${valores.map(v => encodeURIComponent(`"${String(v).replace(/"/g, '')}"`)).join(',')})`;
+
+// Lo contado de esos artículos en todos los inventarios: lo último de cada sector
+async function getConteosDeArticulos(mtrIds) {
+  if (!mtrIds.length) return [];
+  return sbFetchTodo(`inventario_conteos?mtr_id=${filtroEnLista(mtrIds)}` +
+    '&select=id,inventario_id,mtr_id,sector,cantidad,creado_por,actualizado_en,subido_en,subido_cantidad&order=id.asc');
+}
+
+// Cada carga, corrección, borrado o cambio de sector de esos artículos, en orden
+async function getHistorialDeArticulos(mtrIds) {
+  if (!mtrIds.length) return [];
+  return sbFetchTodo(`inventario_conteos_historial?mtr_id=${filtroEnLista(mtrIds)}` +
+    '&select=id,inventario_id,conteo_id,mtr_id,accion,sector,cantidad,sector_antes,cantidad_antes,hecho_por,hecho_en&order=id.asc');
+}
+
 // ─────────────────────────────────────────────
 // API DE MTR (Edge Function mtr-stock)
 // ─────────────────────────────────────────────

@@ -9,7 +9,7 @@
     content="Panel de control logístico para gestión de depósito, envíos y stock de Fibra Fitness.">
 
   <!-- Estilos (fonts se cargan via @import en style.css) -->
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="style.css?v=12">
 
   <!-- Librerías Externas via CDN -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -501,6 +501,29 @@
             <tbody id="conteo-lista"></tbody>
           </table>
         </div>
+      </section>
+
+      <!-- 4. Historial: lo contado de un artículo, en este inventario y en los terminados
+           (app.js, «Historial de conteos»; migración 20261217_inventario_historial.sql) -->
+      <section class="nivel-urgencia hidden" id="conteo-historial-sec" aria-labelledby="conteo-historial-titulo">
+        <div class="section-head">
+          <div>
+            <h3 style="margin: 0;" id="conteo-historial-titulo">Historial de conteos</h3>
+            <p class="section-sub">Buscá un artículo para ver cuánto se contó, en qué sector, quién y cuándo, en este
+              inventario y en los anteriores.</p>
+          </div>
+        </div>
+        <search class="conteo-busqueda conteo-busqueda--sola">
+          <div class="form-group">
+            <label for="ch-buscar">Artículo</label>
+            <input type="text" id="ch-buscar" name="buscar-historial" maxlength="60" inputmode="search"
+              enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"
+              placeholder="Código o nombre: 1167, zurich…" aria-describedby="ch-buscar-ayuda" aria-controls="ch-resultados">
+            <small class="campo-ayuda" id="ch-buscar-ayuda">También por SKU o ID de MTR. Enter abre el primero de la lista.</small>
+          </div>
+        </search>
+        <div id="ch-resultados" class="conteo-resultados" aria-live="polite"></div>
+        <div id="ch-detalle" class="conteo-producto ch-detalle hidden" aria-live="polite"></div>
       </section>
     </div>
 
@@ -1046,8 +1069,8 @@
   <!-- Notificaciones Toast -->
   <div id="toast-container" aria-live="polite"></div>
 
-  <script src="supabase.js?v=11"></script>
-  <script src="app.js?v=16"></script>
+  <script src="supabase.js?v=12"></script>
+  <script src="app.js?v=17"></script>
 </body>
 
 </html>
