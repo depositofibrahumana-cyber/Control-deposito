@@ -308,8 +308,9 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     rechaza nombre vacío y usuario sin permiso; un cambio de sector común sigue dejándolo pendiente.
   - **Historial de conteos** (sección «Historial de conteos» al pie de la vista Conteo y de `app.js`;
     migración `20261217_inventario_historial.sql`). Se busca un artículo (código, nombre, SKU o ID) y
-    muestra, inventario por inventario (el abierto y los terminados), cada talle y color con su sector,
-    cantidad, fecha, quién y si se subió a MTR; abajo, «Ver cada carga y corrección». Se ve aunque no
+    muestra, inventario por inventario (el abierto y los terminados), lo contado **agrupado por sector**
+    (cada sector con la suma de sus unidades) y, adentro, cada talle y color con su cantidad, fecha,
+    quién y si se subió a MTR; abajo, «Ver cada carga y corrección». Se ve aunque no
     haya inventario abierto. Lo último de cada sector sale de `inventario_conteos` (terminar un
     inventario nunca lo borró); el registro de cambios, de `inventario_conteos_historial`, que llena el
     trigger `inv_conteo_historial` (security definer; nadie lo edita ni lo borra desde la web) con

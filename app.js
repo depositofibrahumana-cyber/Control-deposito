@@ -3002,31 +3002,42 @@ function htmlHistorialProducto(p, inventarios, conteos, cambios) {
     const inv = conocidos.get(id);
     const abierto = !!inv && !inv.cerrado_en;
     const { conteos: cs, cambios: hs } = porInventario.get(id);
-    cs.sort((a, b) => (orden.get(a.mtr_id) ?? 1e9) - (orden.get(b.mtr_id) ?? 1e9) ||
-      a.sector.localeCompare(b.sector, 'es', { numeric: true }));
-    const sectores = new Set(cs.map(c => c.sector)).size;
+    // Agrupado por sector, con la suma de cada uno; adentro, los talles y colores en el orden de MTR
+    const porSector = new Map();
+    cs.forEach(c => {
+      if (!porSector.has(c.sector)) porSector.set(c.sector, []);
+      porSector.get(c.sector).push(c);
+    });
+    const grupos = [...porSector].sort(([a], [b]) => a.localeCompare(b, 'es', { numeric: true }));
+    grupos.forEach(([, filas]) => filas.sort((a, b) => (orden.get(a.mtr_id) ?? 1e9) - (orden.get(b.mtr_id) ?? 1e9)));
     const estado = !inv ? 'Inventario borrado'
       : abierto ? `En curso · empezado el ${fechaCorta(inv.creado_en)}` : `Terminado el ${fechaCorta(inv.cerrado_en)}`;
     const resumen = cs.length
-      ? `${plural(sumaCantidades(cs), 'unidad', 'unidades')} en ${plural(sectores, 'sector', 'sectores')}`
+      ? `${plural(sumaCantidades(cs), 'unidad', 'unidades')} en ${plural(grupos.length, 'sector', 'sectores')}`
       : 'No quedó nada contado: se borró lo que se había cargado.';
 
     const tabla = cs.length ? `
       <div class="table-container">
         <table class="data-table table-cards ch-tabla">
           <thead><tr>
-            <th>Talle y color</th><th>Sector</th><th>Cantidad</th><th>Contado</th><th>Por</th><th>MTR</th>
-          </tr></thead>
-          <tbody>${cs.map(c => `
+            <th>Talle y color</th><th>Cantidad</th><th>Contado</th><th>Por</th><th>MTR</th>
+          </tr></thead>${grupos.map(([sector, filas]) => `
+          <tbody>
+            <tr class="ch-sector">
+              <th colspan="5" scope="rowgroup">
+                <span class="ch-sector-nombre">${escaparHtml(sector)}</span>
+                <span class="ch-sector-total"><span class="ch-cantidad">${fmtNum(sumaCantidades(filas))}</span> u.${
+                  filas.length > 1 ? ` · ${plural(filas.length, 'talle y color', 'talles y colores')}` : ''}</span>
+              </th>
+            </tr>${filas.map(c => `
             <tr>
               <td class="cell-title">${escaparHtml(variante(c.mtr_id))}</td>
-              <td data-label="Sector">${escaparHtml(c.sector)}</td>
               <td data-label="Cantidad"><span class="ch-cantidad">${fmtNum(c.cantidad)}</span></td>
               <td data-label="Contado">${fechaHoraConAnio(c.actualizado_en)}</td>
               <td data-label="Por">${escaparHtml(nombreDeUsuario(ultimoPor.get(c.id) ?? c.creado_por) || '—')}</td>
               <td data-label="MTR">${estadoMtrHistorial(c, abierto)}</td>
             </tr>`).join('')}
-          </tbody>
+          </tbody>`).join('')}
         </table>
       </div>` : '';
 
