@@ -211,6 +211,11 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
   se le pregunta a MTR por ella y no se mueve dos veces. Los interdepósitos de antes no se mandan.
   «Subir a MTR» del conteo **no** descarta las transferencias del token propio (sí sus ajustes).
   Detalle en `supabase/functions/mtr-stock/DEPLOY.md`.
+  **Instalado el 19/12/2026** (web publicada, función `mtr-stock` de 477fa02 y migración corrida).
+  Probado: las reglas de la base con un usuario de stock y rollback; el token lee transferencias y
+  MTR acepta la simulación (`dry_run`) de Gaona (21) → Depósito principal (6), así que el token
+  tiene `stock_transferencias:write` y la opción de MTR está prendida; la web publicada busca bien
+  en el catálogo real. Todavía no se hizo ninguna transferencia real.
 - `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
   usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
   Borrar/editar sí está restringido (dueño o admin).

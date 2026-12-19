@@ -212,3 +212,20 @@ transferencias: esas mueven stock de verdad y se cuentan como cualquier otro mov
    recargarla).
 4. Probar: `transferencias` (lee) y `probar_transferencia` (no mueve nada); después, un interdepósito
    real chico desde la web.
+
+**Instalado el 19/12/2026**, en ese orden: web publicada; función subida (`index.ts` de 477fa02,
+SHA-256 `fcd0712f…`); migración corrida. Pruebas:
+
+- Base (como un usuario de stock que no es admin, con rollback): sin artículo de MTR o con uno de
+  otro código no entra; uno bien escrito distinto («gaona  3735») queda `pendiente` aunque se mande
+  otro estado; un ingreso no va a MTR; mientras se envía no se puede cambiar; ya pasado no se cambia
+  ni se borra, pero sí sus variaciones; un pendiente pasado a otro depósito sale de MTR.
+- `transferencias`: lee (las TR-2026-0023 a 0025, Fábrica → Depósito principal). Cada renglón trae
+  `producto_id` y `variante_id`.
+- `probar_transferencia` de Gaona (21) a Depósito principal (6): MTR la aceptó (token con
+  `stock_transferencias:write` y la opción prendida). En `dry_run`, `transferencia` viene `null` y
+  lo aceptado viene en `renglones` (`renglon`, `producto_id`, `variante_id`, `cantidad`,
+  `saldo_origen`); lo rechazado en `rechazados` (p. ej. `sin_stock_origen`: «Renglón 2: en «Gaona»
+  hay 1900 de … y pediste transferir 9999.»).
+- `transferir` con un id que no existe: responde `omitido` sin tocar nada (los filtros de la base andan).
+- Todavía no se hizo ninguna transferencia real.
