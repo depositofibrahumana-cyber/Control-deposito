@@ -719,7 +719,9 @@ async function transferir(cuerpo: Json, auth: string) {
       const tr = data?.transferencia ?? null;
       const rechazados: Json[] = Array.isArray(data?.rechazados) ? data.rechazados : [];
       const avisosMtr: string[] = Array.isArray(data?.avisos) ? data.avisos.map(String) : [];
-      const enTr = articulosDe(tr);
+      // Lo que entró: los renglones de la transferencia y, aparte, «renglones» de la respuesta
+      // (número de renglón, artículo, cantidad y saldo que queda en el origen)
+      const enTr = new Set([...articulosDe(tr), ...articulosDe({ renglones: data?.renglones })]);
       if (tr) {
         transferencias.push({
           id: tr.id,
