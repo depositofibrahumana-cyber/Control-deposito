@@ -199,6 +199,16 @@ en la tabla se guarda igual, pero no pasa a MTR (la web lo avisa debajo de los d
 4. MTR transfiere los renglones buenos y devuelve los malos en `rechazados` (sin stock en el origen,
    talle inexistente, más de 10.000 unidades): esos quedan «No pasó a MTR» con el motivo.
 
+**Quién figura en MTR:** MTR anota los movimientos a nombre de quien **creó el token** (columna
+«Quién» del kardex), y la API no deja cambiarlo. Por eso la observación de la transferencia dice
+«Interdepósito cargado en Control de Depósito por <usuario>» (el nombre de la web, o el email antes
+de la @), más las notas (variaciones) de cada artículo. Para que «Quién» diga otro nombre, hay que
+crear el token desde otro usuario de MTR y cargarlo en `MTR_API_TOKEN` (también lo usa el conteo).
+
+**En el kardex de MTR** cada transferencia deja 4 renglones: origen −N → «En tránsito entre
+depósitos» +N (despacho) y «En tránsito» −N → destino +N (recepción). Es una sola transferencia; el
+«Saldo» (total de todos los depósitos) termina igual que antes.
+
 **Conteo:** «Subir a MTR» descarta lo que hizo su propio token (los ajustes), pero **no** las
 transferencias: esas mueven stock de verdad y se cuentan como cualquier otro movimiento.
 

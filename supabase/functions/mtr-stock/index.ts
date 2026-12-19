@@ -454,7 +454,8 @@ const MAX_IDS_TRANSFERIR = 200;
 // Un movimiento que quedó «enviando» más de esto (la función se cortó) se puede volver a tomar
 const ESPERA_ENVIANDO_MS = 3 * 60 * 1000;
 const COLUMNAS_MOVIMIENTO =
-  "id,tipo,sku,cantidad,deposito_origen,deposito_destino,variaciones,mtr_id,mtr_estado,mtr_referencia";
+  "id,tipo,sku,cantidad,deposito_origen,deposito_destino,variaciones,mtr_id,mtr_estado,mtr_referencia," +
+  "creado_por,creado_por_email";
 // Lo que MTR rechaza sin mover nada: el movimiento se puede reintentar tal cual
 const HTTP_SIN_MOVER = new Set([400, 401, 403, 404, 422]);
 
@@ -539,14 +540,33 @@ const anotacionTransferido = (tr: Json, avisos: string[] = []) => ({
 const articulosDe = (tr: Json) =>
   new Set((tr?.renglones ?? []).map((r: Json) => (r.variante_id ? `v${r.variante_id}` : `p${r.producto_id}`)));
 
-// Texto que queda en la transferencia de MTR: de dónde viene y las notas de cada artículo
-function observacionTransferencia(filas: Json[]): string {
+// Nombre de cada usuario de la web (el que pone el admin, o el email antes de la @). Si no se
+// puede leer, queda vacío y se usa el email del movimiento.
+async function nombresUsuarios(auth: string): Promise<Map<string, string>> {
+  try {
+    const filas: Json[] = await sb("rpc/nombres_usuarios", auth, { metodo: "POST", cuerpo: {} }) ?? [];
+    return new Map(filas.filter((f) => f?.id && f?.nombre).map((f) => [String(f.id), String(f.nombre)]));
+  } catch {
+    return new Map();
+  }
+}
+
+// Quién cargó el movimiento en la web
+const autorDe = (f: Json, nombres: Map<string, string>) =>
+  (f.creado_por && nombres.get(String(f.creado_por))) || String(f.creado_por_email ?? "").split("@")[0] || "";
+
+// Texto que queda en la transferencia de MTR: de dónde viene, quién lo cargó en la web (MTR la anota a
+// nombre de quien creó el token) y las notas de cada artículo
+function observacionTransferencia(filas: Json[], nombres: Map<string, string>): string {
+  const autores = [...new Set(filas.map((f) => autorDe(f, nombres)).filter(Boolean))];
   const notas = filas.flatMap((f) =>
     (Array.isArray(f.variaciones) ? f.variaciones : [])
       .filter((v: Json) => v?.nombre || v?.valor)
       .map((v: Json) => `${f.sku}: ${[v.nombre, v.valor].filter(Boolean).join(" ")}`)
   );
-  const texto = "Interdepósito cargado en Control de Depósito" + (notas.length ? `. Notas: ${notas.join(" · ")}` : "");
+  const texto = "Interdepósito cargado en Control de Depósito" +
+    (autores.length ? ` por ${autores.join(", ")}` : "") +
+    (notas.length ? `. Notas: ${notas.join(" · ")}` : "");
   return texto.slice(0, 500);
 }
 
@@ -652,6 +672,7 @@ async function transferir(cuerpo: Json, auth: string) {
 
   // 4. Una transferencia por par de depósitos (de a 50 renglones). El mismo artículo en dos
   //    filas va en un solo renglón, con la suma.
+  const nombres = grupos.size ? await nombresUsuarios(auth) : new Map<string, string>();
   let corte: ErrorMTR | null = null;
   for (const grupo of grupos.values()) {
     const renglones: { api: Json; cantidad: number; filas: Json[] }[] = [];
@@ -689,7 +710,7 @@ async function transferir(cuerpo: Json, auth: string) {
         deposito_destino_id: grupo.destino,
         referencia,
         recibida: true,
-        observacion: observacionTransferencia(filasLote),
+        observacion: observacionTransferencia(filasLote, nombres),
         renglones: lote.map((r) => ({ ...r.api, cantidad: r.cantidad })),
       };
 
