@@ -123,11 +123,21 @@ Cada renglón de `ajustar`: `{ ref, variante_id | producto_id, cantidad_nueva | 
 
 ## Límites de MTR (los respeta la función)
 
-- 50 renglones por ajuste (la función parte en lotes), 1000 unidades de diferencia por renglón.
+- 50 renglones por ajuste (la función parte en lotes).
+- Tope de unidades de diferencia por renglón: 1.000 si no se eligió otro. El administrador de MTR lo
+  cambia (de 1 a 10.000) en Configuración → Para tu programador → Claves para otros sistemas.
 - 120 lecturas y 30 escrituras por minuto por token. Si MTR pide esperar (429), espera y reintenta
   una vez.
 - Cada lote va con `Idempotency-Key` (`clave-1`, `clave-2`…): MTR no aplica dos veces el mismo
-  lote. Si un renglón de un lote falla, MTR no graba ninguno de ese lote (los demás lotes sí).
+  lote.
+- Un renglón que pasa el tope o está mal armado no tumba el lote: MTR graba los demás y lo devuelve
+  aparte, en `rechazados` (`renglon` desde 1, `error` = `limite_excedido` o `validation`,
+  `mensaje`). Responde 201 si entró todo (200 en la prueba), 200 si entraron algunos y 422 si
+  ninguno. La función marca cada rechazado como `error`, con el mensaje de MTR, y sigue pendiente.
+  Busca la respuesta de cada renglón por su artículo. Por orden la busca solo si MTR no devolvió el
+  artículo y hay exactamente una respuesta por renglón aceptado. Hasta el 19/12/2026 la buscaba
+  por posición sin descontar los rechazados: el 18/12, el FIT0149 (+7.680 en Gaona) se rechazó por
+  el tope, tomó el «sin cambio» de otro artículo y la web lo marcó como subido.
 
 ## Errores frecuentes
 

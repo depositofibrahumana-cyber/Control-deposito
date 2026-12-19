@@ -270,11 +270,17 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     artículo entero, que la revisión avisa). MTR no trae códigos de barras de las variantes.
     **Token con `stock:write` desde el 17/12/2026.** Probado ese día en la web publicada (admin, sin
     aplicar): con 299 artículos contados, la revisión llega hasta la prueba de MTR (coinciden 3.262 de
-    3.265 artículos de la planilla). **Problema abierto:** MTR acepta hasta 1000 unidades de diferencia
-    por renglón y valida cada tanda de 50 entera: 11 artículos que pasaban ese tope hicieron rechazar
-    5 tandas (249 artículos, «N de 50 renglones tienen un problema»). La función se queda solo con el
-    mensaje del error de MTR y descarta el resto de la respuesta; la documentación no dice cómo viene
-    el detalle por renglón (ni el formato de `GET /stock`).
+    3.265 artículos de la planilla). Ese día, 11 artículos que pasaban el tope de 1.000 unidades por
+    renglón hicieron rechazar 5 tandas enteras (249 artículos, «N de 50 renglones tienen un problema»).
+    **Tope por renglón (doc de MTR, 19/12/2026):** es 1.000 si no se eligió otro, y el admin de MTR lo cambia (de 1 a
+    10.000) en Configuración → Para tu programador → Claves para otros sistemas. Un renglón que lo
+    pasa ya no tumba la tanda: MTR graba los demás y lo devuelve en `rechazados` (con `renglon`,
+    `error` y `mensaje`). El 18/12, el FIT0149 (+7.680 en Gaona) se rechazó así, y la función, que
+    buscaba las respuestas por posición, le dio el «sin cambio» de otro artículo: la web lo marcó como
+    subido y nunca entró (hay que cargarlo a mano en MTR). **Corregido el 19/12** (`resultadosAjuste` en `mtr-stock`):
+    cada rechazado queda como error y pendiente, con el mensaje de MTR, y la revisión dice dónde se
+    sube el tope. Además, la web no da por igual un «sin cambio» cuyo stock no coincide.
+    **Hay que volver a desplegar `mtr-stock`.** La documentación de MTR no dice el formato de `GET /stock`.
   - **Cargar desde WhatsApp** (botón «Pegar de WhatsApp» en «Contar»; secciones «Cargar desde
     WhatsApp» de `app.js`). Los que cuentan mandan lo contado por WhatsApp, cada uno a su manera; se
     pega el mensaje (o varios juntos) y se lee renglón por renglón **en el navegador** (sin servicios

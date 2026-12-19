@@ -289,6 +289,48 @@ async function movimientos(cuerpo: Json) {
 }
 
 const claveRenglon = (r: Json) => (r?.variante_id ? `v${r.variante_id}` : `p${r?.producto_id}`);
+const traeArticulo = (x: Json) => esEntero(x?.variante_id) || esEntero(x?.producto_id);
+
+// Qué le pasó a cada renglón de un lote. MTR graba los renglones que puede. Los que pasan el tope
+// de unidades por renglón (1.000, salvo que el admin de MTR haya elegido otro) o están mal armados
+// vienen aparte, en «rechazados», con su número de renglón (desde 1), y no en «renglones».
+// Un rechazado es un error: sigue pendiente. Los demás se buscan por artículo, y por orden solo si
+// MTR no devolvió el artículo y hay exactamente uno por cada renglón aceptado. Lo que no aparece
+// queda como error. Nunca se toma la respuesta de otro renglón: el 18/12/2026 eso hizo que un
+// rechazado (FIT0149, +7.680) se marcara como subido.
+function resultadosAjuste(lote: Json[], data: Json): Json[] {
+  const devueltos: Json[] = Array.isArray(data?.renglones) ? data.renglones : [];
+  const rechazados: Json[] = Array.isArray(data?.rechazados) ? data.rechazados : [];
+  const rechazoDe = (r: Json, j: number) =>
+    rechazados.find((x) => traeArticulo(x) ? claveRenglon(x) === claveRenglon(r) : Number(x?.renglon) === j + 1);
+  const conArticulo = devueltos.filter(traeArticulo);
+  const porClave = new Map(conArticulo.map((x) => [claveRenglon(x), x]));
+  const aceptados = lote.filter((r, j) => !rechazoDe(r, j));
+  const porOrden = !conArticulo.length && devueltos.length === aceptados.length;
+  return lote.map((r, j) => {
+    const rech = rechazoDe(r, j);
+    if (rech) {
+      return {
+        ref: r.ref,
+        estado: "error",
+        error: rech.error || "rechazado",
+        mensaje: rech.mensaje || "MTR rechazó este renglón.",
+      };
+    }
+    const x = porClave.get(claveRenglon(r)) ?? (porOrden ? devueltos[aceptados.indexOf(r)] : undefined);
+    if (!x) return { ref: r.ref, estado: "error", mensaje: "MTR no devolvió este renglón." };
+    return {
+      ref: r.ref,
+      estado: x.estado ?? "error",
+      cantidad_actual: x.cantidad_actual ?? null,
+      cantidad_nueva: x.cantidad_nueva ?? null,
+      diferencia: x.diferencia ?? null,
+      movimiento_id: x.movimiento_id ?? null,
+      mensaje: x.mensaje ?? (x.estado ? null : "MTR no dijo qué pasó con este renglón."),
+    };
+  });
+}
+// (fin de resultadosAjuste)
 
 async function ajustar(cuerpo: Json, auth: string, esAdmin: boolean) {
   const prueba = cuerpo?.dry_run !== false;
@@ -373,24 +415,23 @@ async function ajustar(cuerpo: Json, auth: string, esAdmin: boolean) {
         cuerpo: pedido,
         clave: prueba ? undefined : `${clave}-${i / TAM_LOTE + 1}`,
       });
-      const devueltos: Json[] = Array.isArray(data?.renglones) ? data.renglones : [];
-      const porClave = new Map(devueltos.map((x) => [claveRenglon(x), x]));
-      lote.forEach((r, j) => {
-        const x = porClave.get(claveRenglon(r)) ?? devueltos[j];
-        resultados.push({
-          ref: r.ref,
-          estado: x?.estado ?? "error",
-          cantidad_actual: x?.cantidad_actual ?? null,
-          cantidad_nueva: x?.cantidad_nueva ?? null,
-          diferencia: x?.diferencia ?? null,
-          movimiento_id: x?.movimiento_id ?? null,
-          mensaje: x?.mensaje ?? (x ? null : "MTR no devolvió este renglón."),
-        });
-      });
+      resultados.push(...resultadosAjuste(lote, data));
     } catch (e) {
       if (!(e instanceof ErrorMTR)) throw e;
-      // MTR valida el lote entero: si falla, no grabó ninguno de sus renglones
-      lote.forEach((r) => resultados.push({ ref: r.ref, estado: "error", error: e.codigo, mensaje: e.message }));
+      // Si MTR respondió con error (422: no entró ningún renglón), no grabó nada del lote: cada
+      // renglón con su motivo, o el general. Si no respondió (se cortó), la web vuelve a comparar.
+      const rechazados: Json[] = Array.isArray(e.datos?.rechazados) ? e.datos.rechazados : [];
+      lote.forEach((r, j) => {
+        const rech = rechazados.find((x) =>
+          traeArticulo(x) ? claveRenglon(x) === claveRenglon(r) : Number(x?.renglon) === j + 1
+        );
+        resultados.push({
+          ref: r.ref,
+          estado: "error",
+          error: rech?.error || e.codigo,
+          mensaje: rech?.mensaje || e.message,
+        });
+      });
       if (ERRORES_DE_CUENTA.has(e.codigo)) corte = e;
     }
     await registrar(inicio);

@@ -4080,6 +4080,11 @@ function destinoSubidaMTR(i) {
   return 'cambia';
 }
 
+// Un renglón que pasa el tope de unidades por renglón de la API de MTR (1.000 si no se eligió otro)
+const AYUDA_TOPE_AJUSTE_MTR = 'Pasa el tope de unidades por ajuste que MTR acepta por API: el administrador ' +
+  'lo sube (hasta 10.000) en MTR → Configuración → Para tu programador → Claves para otros sistemas. ' +
+  'Si no, cargalo a mano en MTR.';
+
 const AYUDA_ERRORES_MTR = {
   sin_funcion: 'Falta instalar en Supabase la función <code>mtr-stock</code> (pasos en <code>supabase/functions/mtr-stock/DEPLOY.md</code>).',
   sin_token: 'Falta cargar el token de MTR en Supabase: Edge Functions → Secrets → <code>MTR_API_TOKEN</code>.',
@@ -4234,6 +4239,13 @@ async function prepararSubidaMTR() {
       i.prueba = porRef.get(i.mtr_id) || { estado: 'error', mensaje: 'MTR no devolvió este artículo.' };
       i.mtrAhora = i.prueba.cantidad_actual ?? null;
       i.diferencia = i.mtrAhora === null ? null : i.queda - i.mtrAhora;
+      // «Sin cambio» con otro stock no cierra: no se marca como subido sin mandarlo
+      if (i.prueba.estado === 'sin_cambio' && i.diferencia !== 0) {
+        i.prueba = {
+          ...i.prueba, estado: 'error',
+          mensaje: `MTR dice que no cambia, pero tiene ${i.mtrAhora === null ? 'otro stock' : fmtNum(i.mtrAhora)} y tiene que quedar ${fmtNum(i.queda)}. Probá de nuevo; si sigue, cargalo a mano en MTR.`
+        };
+      }
     });
 
     // Último cambio que entró en la revisión: lo cargado después sigue pendiente (+1 ms por los microsegundos de la base)
@@ -4333,7 +4345,8 @@ function renderSubidaMTR() {
     const sectores = i.sectores.length > 1
       ? `<span class="cx-detalle">${i.sectores.map(s => `${escaparHtml(s.sector)}: ${fmtNum(s.cantidad)}`).join(' + ')}</span>` : '';
     const motivo = destino === 'error'
-      ? `<span class="cx-detalle cm-error-texto">${escaparHtml(i.prueba?.mensaje || 'MTR no lo acepta')}</span>` : '';
+      ? `<span class="cx-detalle cm-error-texto">${escaparHtml(i.prueba?.mensaje || 'MTR no lo acepta')}${
+        i.prueba?.error === 'limite_excedido' ? ` ${AYUDA_TOPE_AJUSTE_MTR}` : ''}</span>` : '';
     const movido = i.movido
       ? `${conSigno(i.movido)}${i.detalleMovido ? `<span class="cx-detalle">${escaparHtml(i.detalleMovido)}</span>` : ''}` +
         (sub.descontar ? '' : '<span class="cx-detalle">No se descuenta</span>')
