@@ -2016,6 +2016,95 @@ select[aria-invalid="true"]:focus {
   margin-bottom: 2px;
 }
 
+/* ── Interdepósitos que pasan a MTR ── */
+.stock-mtr-ayuda[hidden],
+.mtr-articulo[hidden],
+.mtr-sin-pasar[hidden] { display: none; }
+
+/* Debajo de los depósitos: si pasa a MTR o por qué no */
+.stock-mtr-ayuda {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+/* Debajo del SKU: el artículo de MTR, el desplegable de talle y color, o por qué no está */
+.mtr-articulo {
+  grid-column: 1 / -1;
+  margin-top: calc(var(--space-2) * -1);
+}
+
+.mtr-articulo select {
+  width: 100%;
+  cursor: pointer;
+}
+
+.mtr-coincide {
+  font-size: var(--text-caption);
+  color: #047857; /* contraste 4.5:1 sobre blanco */
+}
+
+.mtr-no-esta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-caption);
+  font-weight: 500;
+  color: #B45309;
+}
+
+/* «Última Actividad»: cómo le fue en MTR */
+.mtr-estado {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.mtr-estado.ok { color: #047857; }
+.mtr-estado.transito,
+.mtr-estado.pendiente { color: #B45309; }
+.mtr-estado.error { color: #DC2626; }
+
+.mtr-motivo {
+  display: block;
+  font-size: var(--text-caption);
+  color: var(--text-secondary);
+}
+
+/* Aviso de interdepósitos que no pasaron a MTR */
+.mtr-sin-pasar {
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  background: #FFFBEB;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: var(--radius-md);
+  color: #92400E;
+  font-size: var(--text-small);
+}
+
+.mtr-sin-pasar-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.mtr-sin-pasar ul {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-5);
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.mtr-sin-pasar li + li { margin-top: var(--space-1); }
+
 /* ─────────────────────────────────────────────
    CONTEO DE INVENTARIO (vista Conteo)
    Pensado para el celular: casilleros grandes, letra de 16px como mínimo

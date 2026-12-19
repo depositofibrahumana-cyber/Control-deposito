@@ -50,7 +50,7 @@ Control-deposito/
 ├─ supabase/functions/
 │  ├─ conteo-envios-drive/  # Cuenta envíos del día desde Drive  (index.ts + DEPLOY.md)
 │  ├─ andreani-listado/     # Genera el Excel de Andreani del día (index.ts + DEPLOY.md)
-│  └─ mtr-stock/            # Puente con la API de MTR para el conteo (index.ts + DEPLOY.md)
+│  └─ mtr-stock/            # Puente con la API de MTR: conteo e interdepósitos (index.ts + DEPLOY.md)
 ├─ inspect_db.js / inspect_drive.js   # Scripts sueltos de inspección (dev, no parte de la app)
 └─ .claude/launch.json     # Target "static" para levantar el sitio
 ```
@@ -73,7 +73,8 @@ si hay sesión, el `access_token` del usuario.
 | `movimientos_detalle` | Movimientos internos del día (interdepósito, retiros, etc.). |
 | `envios_diarios` | Pedidos por canal de cada fecha (gráfico "Pedidos por día"). Solo la escribe `conteo-envios-drive`. |
 | `historial_envios` / `historial_errores` | Puntos horarios de la carga de jornada (ya no se muestran). |
-| `stock_movimientos` | Historial de stock por SKU (buscador de stock). |
+| `stock_movimientos` | Historial de stock por SKU (buscador de stock). Columnas `mtr_*`: cómo le fue a un interdepósito al pasar a MTR. |
+| `stock_depositos_mtr` | Qué depósito de MTR es cada depósito de la web (Gaona 3735 = 21, Concordia 926 = 6). |
 | `drive_archivos_procesados` | Registro de archivos de Drive ya procesados. |
 | `inventarios` | Inventarios por sector (vista Conteo). Uno solo abierto a la vez; lo termina el admin. |
 | `inventario_articulos` | Catálogo de MTR copiado de su planilla (clave: ID de MTR, V…/P…). |
@@ -103,7 +104,7 @@ Al borrar una cuenta se conserva el historial: `audit_logs.user_id` no tiene FK 
 | `conteo-envios-drive` | Cuenta los envíos de una fecha leyendo las carpetas de Drive y guarda el conteo en `envios_diarios`. Alimenta el dashboard. |
 | `andreani-listado` | Lee los PDF de `Andreani/DD-MM`, parsea destinatario + tracking y arma el Excel. |
 | `manage-users` | Alta/baja/edición de usuarios (usada por el panel de admin). |
-| `mtr-stock` | Puente con la API pública de MTR (catálogo, movimientos y ajustes de stock) para «Subir a MTR» del conteo. Guarda el token de MTR como secreto (`MTR_API_TOKEN`). |
+| `mtr-stock` | Puente con la API pública de MTR: catálogo, movimientos y ajustes de stock («Subir a MTR» del conteo) y transferencias entre depósitos (los interdepósitos). Guarda el token de MTR como secreto (`MTR_API_TOKEN`). |
 
 **Deploy:** las Edge Functions se despliegan **a mano, una sola vez**, desde el panel web de
 Supabase (Dashboard → Edge Functions → pegar el `index.ts`). No hay deploy automático desde
@@ -198,6 +199,18 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
   cantidad (sumando filas del mismo SKU) es menor a la habitual, aparece un aviso debajo del artículo
   (no bloquea el registro). Umbrales en `METRICAS_DIAS` / `RUTINA_MIN_DIAS` (los textos de
   `index.html` repiten esos números). Los interdepósitos sin origen o destino no cuentan.
+- **Interdepósitos → MTR** (migración `20261219_interdeposito_transferencias_mtr.sql`, acción
+  `transferir` de `mtr-stock`, sección «Interdepósitos → transferencias de MTR» de `app.js`). Un
+  interdepósito entre dos depósitos de `stock_depositos_mtr` pasa solo a MTR al registrarlo, como una
+  transferencia ya recibida (TR-AAAA-NNNN; todo el formulario en una). Cada artículo tiene que ser uno
+  del catálogo de MTR (`inventario_articulos`): se busca por el código y, si tiene talles o colores, se
+  elige cuál (obligatorio; lo exige el trigger `stock_mov_mtr`). Si MTR rechaza un renglón (sin stock
+  en el origen…), el movimiento queda guardado y «No pasó a MTR», con el motivo y «Reintentar». Lo que
+  ya pasó no se borra ni se cambia en lo que mueve stock: se corrige con otro interdepósito al revés.
+  Cada envío lleva una referencia anotada antes de mandar: si la respuesta se pierde, al reintentar
+  se le pregunta a MTR por ella y no se mueve dos veces. Los interdepósitos de antes no se mandan.
+  «Subir a MTR» del conteo **no** descarta las transferencias del token propio (sí sus ajustes).
+  Detalle en `supabase/functions/mtr-stock/DEPLOY.md`.
 - `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
   usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
   Borrar/editar sí está restringido (dueño o admin).

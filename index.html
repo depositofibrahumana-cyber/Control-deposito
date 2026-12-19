@@ -265,6 +265,8 @@
               <input type="text" id="sm-destino" class="stock-deposito stock-destino" list="lista-depositos-stock" maxlength="60"
                 autocomplete="off" spellcheck="false" placeholder="Elegí o escribí el depósito…">
             </div>
+            <!-- Si el interdepósito pasa a MTR o por qué no (lo completa actualizarAyudaMTR en app.js) -->
+            <p class="stock-mtr-ayuda" role="status" aria-live="polite" hidden></p>
           </div>
 
           <!-- Contenedor de Artículos (Movimientos Individuales) -->
@@ -287,8 +289,10 @@
       <section class="nivel-urgencia">
         <div class="section-head">
           <h3 style="margin: 0;">Última Actividad de Stock</h3>
-          <button class="btn-secondary" onclick="renderRecentMovements()" title="Refrescar lista">🔄</button>
+          <button class="btn-secondary" onclick="renderRecentMovements(); cargarSinPasarMTR()" title="Refrescar lista">🔄</button>
         </div>
+        <!-- Interdepósitos que no pasaron a MTR, con «Reintentar» (lo completa cargarSinPasarMTR en app.js) -->
+        <div id="mtr-sin-pasar" class="mtr-sin-pasar" role="status" hidden></div>
         <div class="table-container">
           <table class="data-table table-cards">
             <thead>
@@ -614,6 +618,8 @@
               <label for="se-cantidad">Cantidad Total</label>
               <input type="number" id="se-cantidad" class="sm-cantidad" required min="1" step="1" placeholder="0">
             </div>
+            <!-- Artículo de MTR de un interdepósito que todavía no pasó a MTR (actualizarArticulosMTR) -->
+            <div class="mtr-articulo" hidden></div>
           </div>
 
           <div class="stock-variaciones">

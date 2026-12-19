@@ -277,7 +277,9 @@ async function resetMovimientos(jornadaId) {
 // ADVANCED STOCK MANAGEMENT
 // ─────────────────────────────────────────────
 async function insertStockMovimiento(mov) {
-  // mov: { sku, tipo, cantidad, deposito_origen, deposito_destino, variaciones }
+  // mov: { sku, tipo, cantidad, deposito_origen, deposito_destino, variaciones, mtr_id? }
+  // Devuelve [fila guardada]. mtr_id = artículo de MTR de un interdepósito que pasa a MTR
+  // (solo se manda si viene: la columna existe desde 20261219_interdeposito_transferencias_mtr.sql).
   return await sbFetch('stock_movimientos', {
     method: 'POST',
     body: JSON.stringify({
@@ -287,9 +289,32 @@ async function insertStockMovimiento(mov) {
       deposito_origen: mov.deposito_origen,
       deposito_destino: mov.deposito_destino,
       variaciones: mov.variaciones || [],
-      creado_por: currentSession?.user?.id
+      creado_por: currentSession?.user?.id,
+      ...(mov.mtr_id ? { mtr_id: mov.mtr_id } : {})
     })
   });
+}
+
+// Depósitos de la web que están en MTR (los interdepósitos entre ellos pasan a MTR).
+// Sin la migración de transferencias, la tabla no existe: entonces ninguno.
+async function getDepositosMTR() {
+  try {
+    return await sbFetch('stock_depositos_mtr?select=nombre,deposito_id,nombre_mtr', { method: 'GET' });
+  } catch (err) {
+    console.warn('Sin depósitos de MTR (¿falta la migración de transferencias?):', err.message);
+    return [];
+  }
+}
+
+// Interdepósitos que todavía no pasaron a MTR (falta, se están pasando o fallaron)
+async function getInterdepositosSinPasarMTR() {
+  return await sbFetch('stock_movimientos?mtr_estado=in.(pendiente,enviando,error)&order=fecha.asc&limit=200', { method: 'GET' });
+}
+
+// Pasa esos interdepósitos a MTR como transferencias (Edge Function mtr-stock, acción «transferir»).
+// Devuelve { movimientos: [{ id, estado, numero, mensaje }], transferencias, aviso }.
+async function transferirInterdepositosMTR(ids) {
+  return await llamarMTR('transferir', { ids });
 }
 
 async function getMovimientosBySku(sku) {
@@ -334,17 +359,23 @@ async function deleteStockMovimiento(id) {
 // La regla (solo el que lo cargó o un admin) la hace cumplir la base con RLS: si no
 // lo permite, no da error, devuelve [] y la fila queda igual. El autor y la fecha
 // no se tocan.
+// Si el interdepósito ya pasó a MTR, solo se mandan las variaciones (mov.soloVariaciones):
+// la base no deja cambiar lo que mueve stock.
 async function updateStockMovimiento(id, mov) {
+  const cambios = mov.soloVariaciones
+    ? { variaciones: mov.variaciones || [] }
+    : {
+        sku: mov.sku,
+        tipo: mov.tipo,
+        cantidad: parseInt(mov.cantidad),
+        deposito_origen: mov.deposito_origen,
+        deposito_destino: mov.deposito_destino,
+        variaciones: mov.variaciones || [],
+        ...('mtr_id' in mov ? { mtr_id: mov.mtr_id } : {})
+      };
   const editadas = await sbFetch(`stock_movimientos?id=eq.${encodeURIComponent(id)}`, {
     method: 'PATCH',
-    body: JSON.stringify({
-      sku: mov.sku,
-      tipo: mov.tipo,
-      cantidad: parseInt(mov.cantidad),
-      deposito_origen: mov.deposito_origen,
-      deposito_destino: mov.deposito_destino,
-      variaciones: mov.variaciones || []
-    })
+    body: JSON.stringify(cambios)
   });
   return Array.isArray(editadas) && editadas.length > 0;
 }

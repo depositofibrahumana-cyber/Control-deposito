@@ -844,6 +844,8 @@ function addArticleRow() {
         <label for="${articleId}-cant">Cantidad Total</label>
         <input type="number" id="${articleId}-cant" class="sm-cantidad" required min="1" step="1" placeholder="0">
       </div>
+      <!-- Artículo de MTR de un interdepósito que pasa a MTR (lo completa actualizarArticulosMTR) -->
+      <div class="mtr-articulo" hidden></div>
       <!-- Aviso de artículo rutinario (lo completa actualizarAvisosRutina; vacío no se ve) -->
       <div class="aviso-rutina" role="status" aria-live="polite"></div>
     </div>
@@ -939,14 +941,20 @@ function renderSugerenciasStock() {
 }
 
 async function cargarSugerenciasStock() {
-  try {
-    const movs = await getValoresUsadosStock();
+  const [movs, depMtr] = await Promise.all([
+    getValoresUsadosStock().catch(err => {
+      console.warn('Sin sugerencias de tipos y depósitos usados:', err.message);
+      return null;
+    }),
+    getDepositosMTR()
+  ]);
+  if (movs) {
     tiposUsadosStock = unirSinRepetir(movs.map(m => m.tipo));
     depositosUsadosStock = unirSinRepetir(movs.flatMap(m => [m.deposito_origen, m.deposito_destino]));
-  } catch (err) {
-    console.warn('Sin sugerencias de tipos y depósitos usados:', err.message);
   }
+  depositosMTR = Array.isArray(depMtr) ? depMtr : [];
   renderSugerenciasStock();
+  actualizarArticulosMTR(document.getElementById('stock-move-form'));
 }
 
 // Qué depósito pide cada tipo: Ingreso → solo destino, Retiro → solo origen,
@@ -1055,6 +1063,340 @@ function depositosAGuardar(tipo, origen, destino) {
   };
 }
 
+/* ── Interdepósitos → transferencias de MTR ──
+   Un interdepósito entre dos depósitos que están en MTR (tabla stock_depositos_mtr: Gaona 3735 y
+   Concordia 926) pasa solo a MTR al registrarlo, como una transferencia ya recibida (Edge Function
+   mtr-stock, acción «transferir»). Para eso cada artículo tiene que ser uno del catálogo de MTR
+   (inventario_articulos, el de la vista Conteo): se busca por el código y, si tiene talles o
+   colores, se elige cuál. La base lo exige (trigger stock_mov_mtr, migración
+   20261219_interdeposito_transferencias_mtr.sql). Lo que ya pasó a MTR no se cambia ni se borra:
+   se corrige cargando otro interdepósito al revés. */
+
+let depositosMTR = []; // [{ nombre, deposito_id, nombre_mtr }] (los carga cargarSugerenciasStock)
+let promesaCatalogoStockMTR = null;
+const ESPERA_ENVIANDO_MTR_MS = 3 * 60 * 1000; // como en mtr-stock: después se puede reintentar
+
+const depositoMTR = nombre => depositosMTR.find(d => claveTexto(d.nombre) === claveTexto(nombre)) || null;
+
+// ¿Un movimiento con este tipo y estos depósitos pasa a MTR?
+function vaAMtr(tipo, origen, destino) {
+  if (claveTexto(canonizarTipo(tipo)) !== 'interdeposito') return false;
+  const o = depositoMTR(origen);
+  const d = depositoMTR(destino);
+  return !!o && !!d && o.deposito_id !== d.deposito_id;
+}
+
+// Catálogo de MTR por código y por SKU, escritos como el SKU de la web (mayúsculas, sin espacios).
+// Los kits («No lleva stock») van aparte: no se pueden transferir.
+function asegurarCatalogoStockMTR() {
+  if (!promesaCatalogoStockMTR) {
+    promesaCatalogoStockMTR = getCatalogoInventario().then(filas => {
+      const conStock = new Map();
+      const kits = new Map();
+      const agregar = (mapa, clave, art) => {
+        if (!clave) return;
+        if (!mapa.has(clave)) mapa.set(clave, []);
+        if (!mapa.get(clave).includes(art)) mapa.get(clave).push(art);
+      };
+      filas.forEach(a => {
+        const mapa = a.lleva_stock ? conStock : kits;
+        agregar(mapa, normalizarSku(a.codigo), a);
+        agregar(mapa, normalizarSku(a.sku), a);
+      });
+      return { conStock, kits, total: filas.length };
+    }).catch(err => {
+      promesaCatalogoStockMTR = null; // se vuelve a intentar la próxima vez
+      throw err;
+    });
+  }
+  return promesaCatalogoStockMTR;
+}
+
+// Los artículos de MTR de un SKU de la web, en el orden de MTR
+function buscarArticulosMTR(catalogo, sku) {
+  const arts = [...(catalogo.conStock.get(sku) || [])].sort((a, b) => (a.orden ?? 0) - (b.orden ?? 0));
+  return { arts, kit: !arts.length && catalogo.kits.has(sku) };
+}
+
+// Un código parecido que sí está en MTR: «FIT188» o «188» → FIT0188
+function sugerenciasCodigoMTR(catalogo, sku) {
+  const m = /^([A-Z]*)(\d{1,3})$/.exec(sku);
+  const candidato = m ? `${m[1] || 'FIT'}${m[2].padStart(4, '0')}` : '';
+  return candidato && candidato !== sku && catalogo.conStock.has(candidato) ? [candidato] : [];
+}
+
+// «M · Negro» (o el nombre del producto, si no tiene talle ni color)
+const etiquetaArticuloMTR = a => [a.talle, a.color].filter(Boolean).join(' · ') || a.producto;
+
+// Las filas de artículo de un formulario de stock: las del alta, o el modal de edición entero
+function filasArticuloStock(form) {
+  return form.id === 'stock-move-form' ? [...form.querySelectorAll('#articles-container .article-row')] : [form];
+}
+
+// ¿Lo que está cargado en el formulario pasa a MTR? En el modal de edición, solo si el movimiento
+// ya iba a MTR y todavía no pasó (los de antes de la conexión no van).
+function formVaAMtr(form) {
+  if (form.id === 'stock-edit-form' && form.dataset.mtrAplica !== '1') return false;
+  return vaAMtr(form.querySelector('.stock-tipo').value, form.querySelector('.stock-origen').value,
+    form.querySelector('.stock-destino').value);
+}
+
+// Debajo de los depósitos: si el interdepósito pasa a MTR o por qué no
+function actualizarAyudaMTR(form, va) {
+  const ayuda = form.querySelector('.stock-mtr-ayuda');
+  if (!ayuda) return;
+  const origen = form.querySelector('.stock-origen').value;
+  const destino = form.querySelector('.stock-destino').value;
+  const esInter = claveTexto(canonizarTipo(form.querySelector('.stock-tipo').value)) === 'interdeposito';
+  let texto = '';
+  if (va) {
+    texto = `Pasa solo a MTR como transferencia: ${depositoMTR(origen).nombre_mtr} → ${depositoMTR(destino).nombre_mtr}. ` +
+      'Cada artículo tiene que ser uno de MTR.';
+  } else if (esInter && depositosMTR.length && origen.trim() && destino.trim()) {
+    const fuera = [origen, destino].filter(d => !depositoMTR(d));
+    texto = fuera.length
+      ? `No pasa a MTR: ${fuera.map(d => `«${d.trim()}»`).join(' y ')} no ${fuera.length > 1 ? 'son depósitos' : 'es un depósito'} de MTR.`
+      : '';
+  }
+  ayuda.textContent = texto;
+  ayuda.hidden = !texto;
+}
+
+// Muestra debajo del SKU el artículo de MTR, el desplegable de talle y color, o por qué no está
+async function actualizarArticulosMTR(form) {
+  if (!form) return;
+  const va = formVaAMtr(form);
+  actualizarAyudaMTR(form, va);
+  const filas = filasArticuloStock(form);
+  if (!va) {
+    filas.forEach(fila => {
+      const cont = fila.querySelector('.mtr-articulo');
+      if (!cont) return;
+      cont.hidden = true;
+      cont.innerHTML = '';
+      delete cont.dataset.sku;
+      delete cont.dataset.mtrId;
+    });
+    return;
+  }
+  let catalogo;
+  try {
+    const promesa = asegurarCatalogoStockMTR();
+    filas.forEach(fila => {
+      const cont = fila.querySelector('.mtr-articulo');
+      if (cont && !cont.dataset.sku && normalizarSku(fila.querySelector('.sm-sku').value)) {
+        cont.hidden = false;
+        cont.innerHTML = '<small class="campo-ayuda">Buscando en el catálogo de MTR…</small>';
+      }
+    });
+    catalogo = await promesa;
+  } catch (err) {
+    filas.forEach(fila => {
+      const cont = fila.querySelector('.mtr-articulo');
+      if (!cont) return;
+      cont.hidden = false;
+      delete cont.dataset.sku;
+      cont.innerHTML = `<small class="mtr-no-esta">No se pudo leer el catálogo de MTR: ${escaparHtml(err.message)}</small>`;
+    });
+    return;
+  }
+  if (!formVaAMtr(form)) return; // cambió mientras se cargaba el catálogo
+  filas.forEach(fila => renderArticuloMTR(fila, catalogo));
+}
+
+function renderArticuloMTR(fila, catalogo) {
+  const cont = fila.querySelector('.mtr-articulo');
+  const skuInput = fila.querySelector('.sm-sku');
+  if (!cont || !skuInput) return;
+  const sku = normalizarSku(skuInput.value);
+  if (cont.dataset.sku === sku && !cont.hidden) return; // ya está (y conserva lo elegido)
+  cont.dataset.sku = sku;
+  delete cont.dataset.mtrId;
+  cont.hidden = !sku;
+  if (!sku) {
+    cont.innerHTML = '';
+    return;
+  }
+
+  const { arts, kit } = buscarArticulosMTR(catalogo, sku);
+  if (arts.length === 1) {
+    const a = arts[0];
+    const detalle = [a.talle, a.color].filter(Boolean).join(' · ');
+    cont.dataset.mtrId = a.mtr_id;
+    cont.innerHTML = `<small class="mtr-coincide">En MTR: <strong>${escaparHtml(a.producto)}</strong>` +
+      `${detalle ? ` · ${escaparHtml(detalle)}` : ''}</small>`;
+    return;
+  }
+  if (arts.length > 1) {
+    const id = `${skuInput.id}-mtr`;
+    const variosProductos = new Set(arts.map(a => a.producto)).size > 1;
+    cont.innerHTML = `
+      <div class="form-group">
+        <label for="${id}">Talle y color en MTR</label>
+        <select id="${id}" class="sm-mtr" required aria-describedby="${id}-ayuda">
+          <option value="">Elegí cuál se llevó…</option>
+          ${arts.map(a => `<option value="${escaparHtml(a.mtr_id)}">${escaparHtml(
+            variosProductos ? `${a.producto} · ${etiquetaArticuloMTR(a)}` : etiquetaArticuloMTR(a))}</option>`).join('')}
+        </select>
+        <small class="campo-ayuda" id="${id}-ayuda">${escaparHtml(variosProductos ? `${arts.length} artículos de MTR con este código`
+          : arts[0].producto)}</small>
+      </div>`;
+    const inicial = cont.dataset.inicial;
+    if (inicial && arts.some(a => a.mtr_id === inicial)) cont.querySelector('select').value = inicial;
+    return;
+  }
+  const sugeridos = sugerenciasCodigoMTR(catalogo, sku);
+  cont.innerHTML = `<small class="mtr-no-esta">${kit
+    ? `${escaparHtml(sku)} es un kit en MTR: cargá sus artículos por separado.`
+    : `No hay ningún artículo de MTR con el código ${escaparHtml(sku)}. Si es nuevo en MTR, volvé a subir la planilla de MTR en Conteo.`}
+    ${sugeridos.map(c => `<button type="button" class="btn-small info" data-usar-codigo="${escaparHtml(c)}">Usar ${escaparHtml(c)}</button>`).join(' ')}</small>`;
+}
+
+// El artículo de MTR de una fila para guardar: { mtr_id } o { error: [campo, mensaje] }
+function articuloMTRDeFila(fila, catalogo) {
+  const skuInput = fila.querySelector('.sm-sku');
+  const sku = normalizarSku(skuInput.value);
+  if (!sku) return {}; // validarArticuloStock ya pide el SKU
+  renderArticuloMTR(fila, catalogo);
+  const cont = fila.querySelector('.mtr-articulo');
+  const select = cont.querySelector('select.sm-mtr');
+  if (select) return select.value ? { mtr_id: select.value } : { error: [select, 'Elegí el talle y color que se llevó'] };
+  if (cont.dataset.mtrId) return { mtr_id: cont.dataset.mtrId };
+  const { kit } = buscarArticulosMTR(catalogo, sku);
+  return {
+    error: [skuInput, kit ? 'Es un kit en MTR: cargá sus artículos por separado'
+      : 'No está en MTR: escribí el código como figura en MTR']
+  };
+}
+
+// Escucha los cambios de un formulario de stock para mostrar el artículo de MTR
+function prepararArticulosMTR(form) {
+  ['input', 'change'].forEach(evento => form.addEventListener(evento, e => {
+    if (e.target.classList.contains('sm-mtr')) return; // elegir talle y color no cambia nada más
+    actualizarArticulosMTR(form);
+  }));
+  // «Usar FIT0188»: corrige el código escrito
+  form.addEventListener('click', e => {
+    const btn = e.target.closest('[data-usar-codigo]');
+    if (!btn) return;
+    const fila = btn.closest('.article-row') || form;
+    const skuInput = fila.querySelector('.sm-sku');
+    skuInput.value = btn.dataset.usarCodigo;
+    skuInput.dispatchEvent(new Event('input', { bubbles: true }));
+    skuInput.focus();
+  });
+}
+
+// ¿Este movimiento está en MTR o pasándose? Entonces no se cambia lo que mueve stock ni se borra.
+function bloqueadoPorMTR(m) {
+  return !!m.mtr_transferencia_id || m.mtr_estado === 'enviando' ||
+    (m.mtr_estado === 'error' && !!m.mtr_referencia);
+}
+
+// ¿Se puede (re)intentar pasarlo a MTR? Lo puede quien lo cargó o un admin.
+function puedeReintentarMTR(m) {
+  if (!['pendiente', 'error', 'enviando'].includes(m.mtr_estado) || m.mtr_transferencia_id) return false;
+  if (m.mtr_estado === 'enviando' && Date.now() - Date.parse(m.mtr_actualizado_en) < ESPERA_ENVIANDO_MTR_MS) return false;
+  return puedeEliminarMovimiento(m);
+}
+
+// Cómo le fue en MTR, para «Última Actividad»
+function estadoMTRHtml(m) {
+  if (!m.mtr_estado) return '';
+  const numero = escaparHtml(m.mtr_transferencia_numero || '');
+  const motivo = m.mtr_mensaje ? escaparHtml(m.mtr_mensaje) : '';
+  const textos = {
+    recibida: ['ok', `En MTR · ${numero}`],
+    en_transito: ['transito', `En MTR · ${numero} · en tránsito`],
+    cancelada: ['error', `MTR · ${numero} cancelada`],
+    pendiente: ['pendiente', 'Falta pasar a MTR'],
+    enviando: ['pendiente', 'Pasando a MTR…'],
+    error: ['error', 'No pasó a MTR']
+  };
+  const [clase, texto] = textos[m.mtr_estado] || ['error', m.mtr_estado];
+  const boton = puedeReintentarMTR(m)
+    ? ` <button type="button" class="btn-small info" onclick="reintentarMTR(['${m.id}'], this)">${
+        m.mtr_estado === 'error' ? 'Reintentar' : 'Pasar a MTR'}</button>` : '';
+  const verMotivo = motivo && m.mtr_estado !== 'recibida';
+  return `<div class="mtr-estado ${clase}">${texto}${boton}</div>${verMotivo ? `<div class="mtr-motivo">${motivo}</div>` : ''}`;
+}
+
+// Manda esos interdepósitos a MTR y avisa cómo le fue. Devuelve el resultado de la función (o null).
+async function pasarInterdepositosAMTR(ids) {
+  if (!ids.length) return null;
+  try {
+    const r = await transferirInterdepositosMTR(ids);
+    const movs = r.movimientos || [];
+    const pasaron = movs.filter(m => m.estado === 'recibida' || m.estado === 'en_transito');
+    const fallaron = movs.filter(m => m.estado === 'error' || m.estado === 'cancelada');
+    const numeros = [...new Set(pasaron.map(m => m.numero).filter(Boolean))];
+    if (fallaron.length) {
+      const primero = fallaron[0].mensaje ? `: ${fallaron[0].mensaje}` : '';
+      showToast(`${fallaron.length} de ${movs.length} no pasaron a MTR${primero}. Quedaron para reintentar.`, 'error');
+    } else if (pasaron.length) {
+      const transito = pasaron.some(m => m.estado === 'en_transito') ? ' (queda en tránsito: recibila en MTR)' : '';
+      showToast(`Pasó a MTR: ${numeros.join(', ')}${transito}`);
+    } else if (movs.length && movs.every(m => m.omitido)) {
+      showToast('No había nada para pasar a MTR (ya pasó, o lo está pasando otro usuario)', 'info');
+    }
+    if (r.aviso) console.warn('[MTR]', r.aviso);
+    return r;
+  } catch (err) {
+    // (la ayuda de «sin_permiso» es la del conteo: acá el mensaje de la función ya alcanza)
+    const textoAyuda = err.codigo !== 'sin_permiso' && AYUDA_ERRORES_MTR[err.codigo];
+    const ayuda = textoAyuda ? ` ${textoAyuda.replace(/<[^>]+>/g, '')}` : '';
+    showToast(`Quedó registrado, pero no pasó a MTR: ${err.message}${ayuda}`, 'error');
+    return null;
+  } finally {
+    renderRecentMovements();
+    cargarSinPasarMTR();
+  }
+}
+
+async function reintentarMTR(ids, btn) {
+  if (btn) btn.disabled = true;
+  try {
+    await pasarInterdepositosAMTR(ids);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+// Aviso «no pasaron a MTR» de la vista Stock (con todos, no solo los últimos 20)
+let sinPasarMTR = [];
+async function cargarSinPasarMTR() {
+  const caja = document.getElementById('mtr-sin-pasar');
+  if (!caja) return;
+  try {
+    sinPasarMTR = await getInterdepositosSinPasarMTR();
+  } catch (err) {
+    // Sin la migración de transferencias la columna no existe: no hay nada que avisar
+    console.warn('No se pudo ver qué falta pasar a MTR:', err.message);
+    sinPasarMTR = [];
+  }
+  if (!sinPasarMTR.length) {
+    caja.hidden = true;
+    caja.innerHTML = '';
+    return;
+  }
+  const mios = sinPasarMTR.filter(puedeReintentarMTR);
+  const n = sinPasarMTR.length;
+  caja.innerHTML = `
+    <div class="mtr-sin-pasar-head">
+      <strong>${n === 1 ? 'Hay 1 interdepósito que no pasó a MTR' : `Hay ${n} interdepósitos que no pasaron a MTR`}</strong>
+      ${mios.length ? `<button type="button" class="btn-small info" id="mtr-reintentar-todos">
+        ${mios.length === n ? 'Reintentar' : `Reintentar los míos (${mios.length})`}</button>` : ''}
+    </div>
+    <ul>${sinPasarMTR.map(m => `
+      <li><strong>${escaparHtml(m.sku)}</strong> × ${m.cantidad} · ${escaparHtml(textoDepositos(m))} ·
+        ${escaparHtml(new Date(m.fecha).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }))}
+        <span class="mtr-motivo">${escaparHtml(m.mtr_mensaje || (m.mtr_estado === 'enviando' ? 'Se está pasando…' : 'Falta pasarlo'))}</span></li>`).join('')}
+    </ul>`;
+  caja.hidden = false;
+  caja.querySelector('#mtr-reintentar-todos')?.addEventListener('click', e =>
+    reintentarMTR(mios.map(m => m.id), e.currentTarget));
+}
+
 function limpiarErrorCampo(campo) {
   campo.removeAttribute('aria-invalid');
   const msg = campo.dataset.errorId && document.getElementById(campo.dataset.errorId);
@@ -1124,6 +1466,9 @@ function prepararValidacionStock(form) {
 
 prepararValidacionStock(document.getElementById('stock-move-form'));
 prepararValidacionStock(document.getElementById('stock-edit-form'));
+// Va después de prepararValidacionStock: así ve el SKU ya en mayúsculas y el tipo ya prolijo
+prepararArticulosMTR(document.getElementById('stock-move-form'));
+prepararArticulosMTR(document.getElementById('stock-edit-form'));
 renderSugerenciasStock();
 
 // Al cambiar tipo, depósitos, SKU o cantidad se revisa el aviso de artículo rutinario.
@@ -1146,6 +1491,21 @@ document.getElementById('stock-move-form').onsubmit = async (e) => {
   const movimientos = [];
   const depositos = depositosAGuardar(tipoSel.value, origenSel.value, destinoSel.value);
   const articleRows = [...document.querySelectorAll('#articles-container .article-row')];
+  const btn = form.querySelector('button[type="submit"]');
+
+  // Un interdepósito entre depósitos de MTR necesita el artículo de MTR de cada fila
+  const vaMtr = !errores.length && vaAMtr(tipoSel.value, origenSel.value, destinoSel.value);
+  let catalogoMTR = null;
+  if (vaMtr) {
+    btn.disabled = true;
+    try {
+      catalogoMTR = await asegurarCatalogoStockMTR();
+    } catch (err) {
+      return showToast(`No se pudo leer el catálogo de MTR, que hace falta para pasar el interdepósito: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  }
 
   articleRows.forEach((row, i) => {
     const skuInput = row.querySelector('.sm-sku');
@@ -1158,29 +1518,58 @@ document.getElementById('stock-move-form').onsubmit = async (e) => {
     if (vacio && i > 0) return;
 
     errores.push(...validarArticuloStock(skuInput, cantidadInput, varRows));
+    const mtr = catalogoMTR ? articuloMTRDeFila(row, catalogoMTR) : {};
+    if (mtr.error) errores.push(mtr.error);
     movimientos.push({
       sku: skuInput.value,
       tipo: tipoSel.value,
       cantidad: cantidadInput.value,
       ...depositos,
-      variaciones: leerVariaciones(varRows)
+      variaciones: leerVariaciones(varRows),
+      ...(mtr.mtr_id ? { mtr_id: mtr.mtr_id } : {})
     });
   });
 
   if (errores.length) return mostrarErroresForm(form, errores);
   limpiarErroresForm(form);
 
-  const btn = form.querySelector('button[type="submit"]');
   btn.disabled = true;
   try {
     showToast(`Registrando ${movimientos.length} movimiento(s)...`, 'info');
 
     // Procesar todos los movimientos
+    const paraMTR = [];
+    let guardados = 0;
+    let errorAlGuardar = null;
     for (const mov of movimientos) {
-      await insertStockMovimiento(mov);
+      try {
+        const guardado = await insertStockMovimiento(mov);
+        const fila = Array.isArray(guardado) ? guardado[0] : guardado;
+        guardados++;
+        if (fila?.mtr_estado === 'pendiente') paraMTR.push(fila.id);
+      } catch (err) {
+        errorAlGuardar = err;
+        break;
+      }
     }
 
-    showToast(`✅ ${movimientos.length} movimiento(s) registrado(s) correctamente`);
+    if (errorAlGuardar) {
+      showToast(guardados
+        ? `Se guardaron ${guardados} de ${movimientos.length}; el resto no: ${errorAlGuardar.message}. Mirá «Última Actividad» antes de volver a registrar.`
+        : `Error: ${errorAlGuardar.message}`, 'error');
+    } else {
+      showToast(`✅ ${movimientos.length} movimiento(s) registrado(s) correctamente`);
+    }
+    // Lo que va a MTR, de una (si falla queda «sin pasar», para reintentar). Lo ya guardado se
+    // pasa aunque otro movimiento no se haya podido guardar.
+    if (paraMTR.length) {
+      showToast('Pasando a MTR…', 'info');
+      await pasarInterdepositosAMTR(paraMTR);
+    }
+    if (errorAlGuardar) {
+      renderRecentMovements();
+      return;
+    }
 
     // Limpiar artículos (tipo y depósitos quedan para seguir cargando el lote)
     document.getElementById('articles-container').innerHTML = '';
@@ -1331,6 +1720,7 @@ function switchView(viewId, btnElement, titleText) {
     renderRecentMovements();
     cargarMetricasStock();
     cargarSugerenciasStock();
+    cargarSinPasarMTR();
     // Limpiar buscador de stock al entrar
     document.getElementById('stock-search-input').value = '';
     document.getElementById('stock-result-container').classList.add('hidden');
@@ -1796,15 +2186,35 @@ function abrirEdicionMovimiento(id) {
 
   toggleStockEditFields();
 
+  // MTR: lo que ya pasó (o se está pasando) solo cambia las variaciones. Uno que todavía no pasó
+  // pide el artículo de MTR como al cargarlo (los de antes de la conexión no van a MTR).
+  const bloqueado = bloqueadoPorMTR(m);
+  form.dataset.bloqueadoMtr = bloqueado ? '1' : '0';
+  form.dataset.mtrAplica = !bloqueado && ['pendiente', 'error'].includes(m.mtr_estado) ? '1' : '0';
+  ['se-tipo', 'se-origen', 'se-destino', 'se-sku', 'se-cantidad'].forEach(id => {
+    document.getElementById(id).disabled = bloqueado;
+  });
+  const contMtr = form.querySelector('.mtr-articulo');
+  contMtr.hidden = true;
+  contMtr.innerHTML = '';
+  delete contMtr.dataset.sku;
+  delete contMtr.dataset.mtrId;
+  contMtr.dataset.inicial = m.mtr_id || '';
+  actualizarArticulosMTR(form);
+
   const autor = autorDeMovimiento(m);
   const fecha = new Date(m.fecha).toLocaleString('es-ES', {
     day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
   });
+  const enMtr = m.mtr_transferencia_id
+    ? `Ya pasó a MTR (${m.mtr_transferencia_numero || 'transferencia ' + m.mtr_transferencia_id}): solo se pueden cambiar las variaciones. Para corregir el resto, cargá otro interdepósito al revés.`
+    : bloqueado ? 'Se está pasando a MTR o no se sabe si llegó: reintentalo antes de cambiar el artículo, la cantidad o los depósitos.' : '';
   document.getElementById('stockEditSub').textContent =
-    `Cargado por ${autor ? autor.corto : 'un usuario desconocido'} el ${fecha}. El autor y la fecha no cambian.`;
+    `Cargado por ${autor ? autor.corto : 'un usuario desconocido'} el ${fecha}. El autor y la fecha no cambian.` +
+    (enMtr ? ` ${enMtr}` : '');
 
   openModal('stockEditModal');
-  document.getElementById('se-tipo').focus();
+  (bloqueado ? form.querySelector('.stock-variaciones-head button') : document.getElementById('se-tipo')).focus();
 }
 
 document.getElementById('stock-edit-form').onsubmit = async (e) => {
@@ -1818,23 +2228,62 @@ document.getElementById('stock-edit-form').onsubmit = async (e) => {
   const cantidadInput = document.getElementById('se-cantidad');
   const varRows = form.querySelectorAll('.variation-row');
 
+  const id = document.getElementById('se-id').value;
+  const btn = form.querySelector('button[type="submit"]');
+
+  // Ya pasó a MTR (o se está pasando): solo las variaciones
+  if (form.dataset.bloqueadoMtr === '1') {
+    const errVar = validarArticuloStock(skuInput, cantidadInput, varRows)
+      .filter(([campo]) => campo.closest('.variation-row'));
+    if (errVar.length) return mostrarErroresForm(form, errVar);
+    limpiarErroresForm(form);
+    btn.disabled = true;
+    try {
+      const ok = await updateStockMovimiento(id, { soloVariaciones: true, variaciones: leerVariaciones(varRows) });
+      if (!ok) return showToast('No se pudo guardar: solo un administrador puede modificar movimientos de otros usuarios', 'error');
+      showToast('Movimiento actualizado');
+      closeModal('stockEditModal');
+      renderRecentMovements();
+    } catch (err) {
+      showToast('Error al guardar: ' + err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+    return;
+  }
+
   const errores = [
     ...validarCabeceraStock(tipoSel, origenSel, destinoSel),
     ...validarArticuloStock(skuInput, cantidadInput, varRows)
   ];
   toggleStockEditFields(); // por si se mandó con Enter sin salir del tipo
+
+  // Todavía no pasó a MTR y sigue yendo: el artículo de MTR, como al cargarlo
+  const vaMtr = !errores.length && formVaAMtr(form);
+  let mtr = {};
+  if (vaMtr) {
+    btn.disabled = true;
+    try {
+      mtr = articuloMTRDeFila(form, await asegurarCatalogoStockMTR());
+    } catch (err) {
+      return showToast(`No se pudo leer el catálogo de MTR: ${err.message}`, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+    if (mtr.error) errores.push(mtr.error);
+  }
   if (errores.length) return mostrarErroresForm(form, errores);
   limpiarErroresForm(form);
 
-  const btn = form.querySelector('button[type="submit"]');
   btn.disabled = true;
   try {
-    const ok = await updateStockMovimiento(document.getElementById('se-id').value, {
+    const ok = await updateStockMovimiento(id, {
       sku: skuInput.value,
       tipo: tipoSel.value,
       cantidad: cantidadInput.value,
       ...depositosAGuardar(tipoSel.value, origenSel.value, destinoSel.value),
-      variaciones: leerVariaciones(varRows)
+      variaciones: leerVariaciones(varRows),
+      ...(vaMtr ? { mtr_id: mtr.mtr_id } : {})
     });
     if (!ok) {
       showToast('No se pudo guardar: solo un administrador puede modificar movimientos de otros usuarios', 'error');
@@ -1842,6 +2291,8 @@ document.getElementById('stock-edit-form').onsubmit = async (e) => {
     }
     showToast('Movimiento actualizado');
     closeModal('stockEditModal');
+    // Corregido antes de pasar a MTR: se prueba pasarlo de nuevo
+    if (vaMtr) pasarInterdepositosAMTR([id]);
     renderRecentMovements();
     cargarMetricasStock();
     cargarSugerenciasStock();
@@ -1930,7 +2381,8 @@ async function renderRecentMovements() {
           <span>Editar</span>
         </button>` : '';
 
-      const botonEliminar = puedeEliminarMovimiento(m) ? `
+      // Lo que ya pasó a MTR (o se está pasando) no se borra: se corrige con otro al revés
+      const botonEliminar = puedeEliminarMovimiento(m) && !bloqueadoPorMTR(m) ? `
         <button type="button" class="btn-remove" onclick="eliminarMovimientoStock('${m.id}', this)"
                 aria-label="Eliminar movimiento de ${sku}">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1961,7 +2413,7 @@ async function renderRecentMovements() {
           </td>
           <td data-label="Tipo"><span class="${claseBadgeTipo(m.tipo)}">${escaparHtml(m.tipo)}</span></td>
           <td data-label="Cant." style="font-weight: 600;">${m.cantidad}</td>
-          <td data-label="Depósitos" style="font-size: 12px; color: var(--text-secondary);">${depos}</td>
+          <td data-label="Depósitos" style="font-size: 12px; color: var(--text-secondary);">${depos}${estadoMTRHtml(m)}</td>
           <td class="mov-acciones">${accionHtml}</td>
         </tr>
       `;
@@ -3299,6 +3751,7 @@ async function cargarPlanillaCatalogo(archivo) {
     const planilla = leerPlanillaMTR(await archivo.arrayBuffer());
     estado(`Guardando ${fmtNum(planilla.articulos.length)} artículos…`);
     await guardarCatalogoInventario(planilla.articulos.map(filaCatalogo));
+    promesaCatalogoStockMTR = null; // el formulario de stock vuelve a leer el catálogo nuevo
     usarCatalogo(await getCatalogoInventario());
     closeModal('conteoPlanillaModal');
     renderConteo();
@@ -3575,11 +4028,13 @@ const resumenMovidos = movs => {
 // movido = lo que se movió en MTR después del último conteo del artículo (se descuenta si «descontar»).
 // entreSectores = lo que se movió entre el primer y el último sector contado (el total puede estar corrido).
 function calcularSubidaMTR({ pendientes, indice, movimientos, propios, descontar }) {
-  // Los ajustes de esta web no son ventas: fuera por movimiento_id, y todo lo de su token
+  // Los ajustes de esta web no son ventas: fuera por movimiento_id, y lo de su token. Pero los
+  // interdepósitos que la web pasa a MTR con el mismo token sí mueven stock de verdad: esos se cuentan.
   const tokensPropios = new Set(movimientos.filter(m => propios.has(m.id) && m.token_id).map(m => m.token_id));
+  const esTransferencia = m => /transfer/i.test(`${m.tipo} ${m.tipo_nombre}`);
   const porClave = new Map();
   movimientos.forEach(m => {
-    if (propios.has(m.id) || (m.token_id && tokensPropios.has(m.token_id))) return;
+    if (propios.has(m.id) || (m.token_id && tokensPropios.has(m.token_id) && !esTransferencia(m))) return;
     const clave = m.variante_id ? `v${m.variante_id}` : `p${m.producto_id}`;
     if (!porClave.has(clave)) porClave.set(clave, []);
     porClave.get(clave).push({ ...m, t: Date.parse(m.fecha) });
@@ -3638,7 +4093,11 @@ const AYUDA_ERRORES_MTR = {
   sin_permiso: 'Subir a MTR es solo para administradores.',
   ids_distintos: 'Los IDs de la planilla no se corresponden con los de la API de MTR. Avisá a sistemas.',
   sesion_vencida: 'Volvé a iniciar sesión en la web.',
-  rate_limit: 'MTR pidió esperar un momento entre llamadas. Probá de nuevo en un minuto.'
+  rate_limit: 'MTR pidió esperar un momento entre llamadas. Probá de nuevo en un minuto.',
+  // Interdepósitos → transferencias
+  sin_migracion_transferencias: 'Falta correr en Supabase la migración <code>20261219_interdeposito_transferencias_mtr.sql</code>.',
+  transferencias_api_apagado: 'En MTR falta prender «Permitir transferencias entre depósitos por API» (Configuración → Para tu programador → Claves para otros sistemas).',
+  transferencias_apagadas: 'En MTR están apagadas las transferencias entre depósitos: hay que prenderlas en la configuración de Abastecimiento y stock.'
 };
 
 function mostrarPasoMTR(paso, texto = '') {

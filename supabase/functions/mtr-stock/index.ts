@@ -1,11 +1,13 @@
 // ============================================================
 // Edge Function: mtr-stock
-// Puente entre la vista «Conteo» de Control de Depósito y la API pública de MTR
-// (https://app.mtrpymes.com.ar/docs/api). Ver DEPLOY.md en esta carpeta.
+// Puente entre Control de Depósito y la API pública de MTR
+// (https://app.mtrpymes.com.ar/docs/api): el conteo de inventario («Subir a MTR») y los
+// interdepósitos (transferencias entre depósitos). Ver DEPLOY.md en esta carpeta.
 //
 // - El token de MTR es un secreto de Supabase (MTR_API_TOKEN): el navegador nunca lo ve.
 //   Además MTR solo acepta llamadas del navegador desde sus propias páginas (CORS).
-// - Solo atiende a quien puede contar (admin o permiso de stock). Grabar en MTR: solo admin.
+// - Solo atiende a quien tiene permiso de stock (admin o permiso_stock). Ajustar el stock en MTR:
+//   solo admin. Transferir: quien cargó el interdepósito o un admin (lo decide la base con RLS).
 //
 // POST { accion, ... }:
 //   estado       → depósitos de MTR y motivo de ajuste que se va a usar
@@ -16,6 +18,13 @@
 //                    observacion, confirmar_subida_tiendas }
 //                  dry_run (por defecto true) prueba sin grabar. Lo grabado queda registrado en
 //                  la tabla inventario_ajustes_mtr.
+//   transferir   → { ids: [id de stock_movimientos] } pasa esos interdepósitos a MTR como
+//                  transferencias ya recibidas (una por par de depósitos, hasta 50 renglones).
+//                  Lee los movimientos de la base (no del navegador) y anota cómo le fue a cada
+//                  uno en sus columnas mtr_* (migración 20261219_interdeposito_transferencias_mtr.sql).
+//   transferencias        → las últimas transferencias de MTR (para probar el token)
+//   probar_transferencia  → { deposito_origen_id, deposito_destino_id, renglones: [{ variante_id |
+//                           producto_id, cantidad }] } MTR dice qué haría, sin mover nada
 // ============================================================
 
 const MTR_API = (Deno.env.get("MTR_API_URL") || "https://app.mtrpymes.com.ar").replace(/\/+$/, "") +
@@ -55,6 +64,9 @@ const ERRORES_DE_CUENTA = new Set([
 class ErrorMTR extends Error {
   codigo: string;
   status: number;
+  http: number | null = null; // lo que respondió MTR (null = no llegó a responder)
+  // deno-lint-ignore no-explicit-any
+  datos: any = null; // el cuerpo de la respuesta de MTR (p. ej. «rechazados»)
   constructor(codigo: string, message: string, status = 502) {
     super(message);
     this.codigo = codigo;
@@ -129,7 +141,10 @@ async function mtr(
     const codigo = data?.error || data?.codigo || `http_${res.status}`;
     let mensaje = data?.message || data?.detalle || `MTR respondió ${res.status}.`;
     if (res.status === 401) mensaje = `MTR rechazó el token: ${mensaje}`;
-    throw new ErrorMTR(codigo, mensaje);
+    const error = new ErrorMTR(codigo, mensaje);
+    error.http = res.status;
+    error.datos = data;
+    throw error;
   }
   return data;
 }
@@ -391,6 +406,352 @@ async function ajustar(cuerpo: Json, auth: string, esAdmin: boolean) {
 }
 
 // ─────────────────────────────────────────────
+// Interdepósitos → transferencias de MTR
+// ─────────────────────────────────────────────
+
+const MAX_IDS_TRANSFERIR = 200;
+// Un movimiento que quedó «enviando» más de esto (la función se cortó) se puede volver a tomar
+const ESPERA_ENVIANDO_MS = 3 * 60 * 1000;
+const COLUMNAS_MOVIMIENTO =
+  "id,tipo,sku,cantidad,deposito_origen,deposito_destino,variaciones,mtr_id,mtr_estado,mtr_referencia";
+// Lo que MTR rechaza sin mover nada: el movimiento se puede reintentar tal cual
+const HTTP_SIN_MOVER = new Set([400, 401, 403, 404, 422]);
+
+// Como claveTexto de app.js: sin tildes, mayúsculas ni espacios
+const claveTexto = (t: unknown) =>
+  String(t ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, "");
+
+// ID de la planilla de MTR → ID de la API: V1485 → { variante_id: 1485 } · P880 → { producto_id: 880 }
+function idApiMTR(mtrId: unknown): Json {
+  const m = /^([VP])(\d+)$/i.exec(String(mtrId ?? "").trim());
+  if (!m) return null;
+  return m[1].toUpperCase() === "V" ? { variante_id: Number(m[2]) } : { producto_id: Number(m[2]) };
+}
+
+const claveApi = (api: Json) => (api?.variante_id ? `v${api.variante_id}` : `p${api?.producto_id}`);
+
+// Llamada a la base con el usuario que llama: la base aplica sus permisos (RLS)
+async function sb(ruta: string, auth: string, opciones: { metodo?: string; cuerpo?: Json } = {}): Promise<Json> {
+  let res: Response;
+  try {
+    res = await fetch(`${SB_URL}/rest/v1/${ruta}`, {
+      method: opciones.metodo || "GET",
+      headers: {
+        apikey: SB_ANON,
+        Authorization: auth,
+        "Content-Type": "application/json",
+        Prefer: "return=representation",
+      },
+      body: opciones.cuerpo !== undefined ? JSON.stringify(opciones.cuerpo) : undefined,
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  } catch (e) {
+    throw new ErrorMTR("base", `No se pudo conectar con la base (${e instanceof Error ? e.message : e}).`);
+  }
+  const texto = await res.text();
+  if (!res.ok) {
+    // Columna o tabla que no existe: falta correr la migración
+    if (/mtr_estado|mtr_referencia|stock_depositos_mtr|42703|42P01|PGRST204|PGRST205/.test(texto)) {
+      throw new ErrorMTR(
+        "sin_migracion_transferencias",
+        "Falta correr en Supabase la migración 20261219_interdeposito_transferencias_mtr.sql.",
+        503,
+      );
+    }
+    let mensaje = texto;
+    try {
+      mensaje = JSON.parse(texto)?.message || texto;
+    } catch {
+      // no vino JSON
+    }
+    throw new ErrorMTR("base", `La base respondió ${res.status}: ${String(mensaje).slice(0, 300)}`);
+  }
+  return texto ? JSON.parse(texto) : null;
+}
+
+const filtroIds = (ids: string[]) => `in.(${ids.join(",")})`;
+
+// Anota en la base cómo le fue a esos movimientos. Devuelve un aviso si no se pudo.
+async function anotar(auth: string, ids: string[], cambios: Json): Promise<string | null> {
+  if (!ids.length) return null;
+  try {
+    await sb(`stock_movimientos?id=${filtroIds(ids)}`, auth, {
+      metodo: "PATCH",
+      cuerpo: { ...cambios, mtr_actualizado_en: new Date().toISOString() },
+    });
+    return null;
+  } catch (e) {
+    return `No se pudo anotar el resultado en la base: ${e instanceof Error ? e.message : e}`;
+  }
+}
+
+// Qué se anota de un movimiento que entró en una transferencia de MTR
+const anotacionTransferido = (tr: Json, avisos: string[] = []) => ({
+  mtr_estado: tr.estado === "en_transito" || tr.estado === "solicitada" ? "en_transito"
+    : tr.estado === "cancelada" ? "cancelada" : "recibida",
+  mtr_transferencia_id: tr.id,
+  mtr_transferencia_numero: tr.numero ?? null,
+  mtr_mensaje: avisos.length ? avisos.join(" ").slice(0, 500) : null,
+});
+
+// Los artículos (v…/p…) que tiene una transferencia de MTR
+const articulosDe = (tr: Json) =>
+  new Set((tr?.renglones ?? []).map((r: Json) => (r.variante_id ? `v${r.variante_id}` : `p${r.producto_id}`)));
+
+// Texto que queda en la transferencia de MTR: de dónde viene y las notas de cada artículo
+function observacionTransferencia(filas: Json[]): string {
+  const notas = filas.flatMap((f) =>
+    (Array.isArray(f.variaciones) ? f.variaciones : [])
+      .filter((v: Json) => v?.nombre || v?.valor)
+      .map((v: Json) => `${f.sku}: ${[v.nombre, v.valor].filter(Boolean).join(" ")}`)
+  );
+  const texto = "Interdepósito cargado en Control de Depósito" + (notas.length ? `. Notas: ${notas.join(" · ")}` : "");
+  return texto.slice(0, 500);
+}
+
+async function transferir(cuerpo: Json, auth: string) {
+  const ids: string[] = Array.isArray(cuerpo?.ids) ? [...new Set<string>(cuerpo.ids.map(String))] : [];
+  if (!ids.length || ids.length > MAX_IDS_TRANSFERIR || ids.some((id) => !/^[0-9a-f-]{36}$/i.test(id))) {
+    throw new ErrorMTR("validation", `Mandá entre 1 y ${MAX_IDS_TRANSFERIR} movimientos.`, 400);
+  }
+
+  // 1. Tomarlos: pasan a «enviando» solo los que están para mandar y que este usuario puede
+  //    modificar (los suyos, o todos si es admin). Si otro pedido los tomó recién, acá no vuelven:
+  //    así un movimiento no se manda dos veces a la vez.
+  const hace = new Date(Date.now() - ESPERA_ENVIANDO_MS).toISOString();
+  const q = new URLSearchParams({
+    id: filtroIds(ids),
+    mtr_transferencia_id: "is.null",
+    or: `(mtr_estado.in.(pendiente,error),and(mtr_estado.eq.enviando,mtr_actualizado_en.lt.${hace}))`,
+    select: COLUMNAS_MOVIMIENTO,
+  });
+  const tomados: Json[] = await sb(`stock_movimientos?${q}`, auth, {
+    metodo: "PATCH",
+    cuerpo: { mtr_estado: "enviando", mtr_actualizado_en: new Date().toISOString() },
+  }) ?? [];
+
+  const resultado = new Map<string, Json>(); // id → { estado, numero, mensaje }
+  const avisos: string[] = [];
+  const transferencias: Json[] = [];
+  const anotarYGuardar = async (filas: Json[], cambios: Json) => {
+    const aviso = await anotar(auth, filas.map((f) => f.id), cambios);
+    if (aviso && !avisos.includes(aviso)) avisos.push(aviso);
+    filas.forEach((f) =>
+      resultado.set(f.id, {
+        estado: cambios.mtr_estado,
+        numero: cambios.mtr_transferencia_numero ?? null,
+        mensaje: cambios.mtr_mensaje ?? null,
+      })
+    );
+  };
+  const fallo = (mensaje: string, incierto = false) => ({
+    mtr_estado: "error",
+    mtr_mensaje: mensaje.slice(0, 500),
+    ...(incierto ? {} : { mtr_referencia: null }),
+  });
+
+  // 2. Los que ya se mandaron una vez y no se supo si llegaron: se le pregunta a MTR por su
+  //    referencia. Lo que está en esa transferencia ya pasó; lo demás se manda de nuevo.
+  const aMandar: Json[] = [];
+  const porReferencia = new Map<string, Json[]>();
+  tomados.forEach((f) => {
+    if (!f.mtr_referencia) return aMandar.push(f);
+    if (!porReferencia.has(f.mtr_referencia)) porReferencia.set(f.mtr_referencia, []);
+    porReferencia.get(f.mtr_referencia)!.push(f);
+  });
+  for (const [referencia, filas] of porReferencia) {
+    let tr: Json = null;
+    try {
+      const data = await mtr(`/stock/transferencias?referencia=${encodeURIComponent(referencia)}`);
+      tr = (data?.results ?? []).find((t: Json) => t.referencia === referencia) ?? null;
+    } catch (e) {
+      if (!(e instanceof ErrorMTR)) throw e;
+      await anotarYGuardar(filas, fallo(`No se pudo consultar a MTR si llegó (${e.message}). Probá de nuevo.`, true));
+      continue;
+    }
+    if (!tr) {
+      aMandar.push(...filas);
+      continue;
+    }
+    if (tr.estado === "cancelada") {
+      await anotarYGuardar(filas, fallo(
+        `La transferencia ${tr.numero} se canceló en MTR. Si el movimiento es real, reintentalo; si no, eliminalo.`,
+      ));
+      continue;
+    }
+    const enTr = articulosDe(tr);
+    const llegaron = filas.filter((f) => enTr.has(claveApi(idApiMTR(f.mtr_id))));
+    if (llegaron.length) await anotarYGuardar(llegaron, anotacionTransferido(tr));
+    aMandar.push(...filas.filter((f) => !llegaron.includes(f)));
+  }
+
+  // 3. Revisar y agrupar por par de depósitos
+  const depositos: Json[] = await sb("stock_depositos_mtr?select=nombre,deposito_id", auth) ?? [];
+  const depositoMtr = (nombre: unknown) =>
+    depositos.find((d) => claveTexto(d.nombre) === claveTexto(nombre))?.deposito_id ?? null;
+  const grupos = new Map<string, { origen: number; destino: number; filas: Json[] }>();
+  for (const f of aMandar) {
+    const origen = depositoMtr(f.deposito_origen);
+    const destino = depositoMtr(f.deposito_destino);
+    const api = idApiMTR(f.mtr_id);
+    const cantidad = Number(f.cantidad);
+    let problema = null;
+    if (claveTexto(f.tipo) !== "interdeposito") problema = "No es un interdepósito.";
+    else if (!origen || !destino || origen === destino) problema = "Uno de los depósitos no está en MTR.";
+    else if (!api) problema = "Falta el artículo de MTR.";
+    else if (!Number.isInteger(cantidad) || cantidad <= 0) problema = "La cantidad no es válida.";
+    if (problema) {
+      await anotarYGuardar([f], fallo(problema));
+      continue;
+    }
+    const clave = `${origen}>${destino}`;
+    if (!grupos.has(clave)) grupos.set(clave, { origen: origen!, destino: destino!, filas: [] });
+    grupos.get(clave)!.filas.push(f);
+  }
+
+  // 4. Una transferencia por par de depósitos (de a 50 renglones). El mismo artículo en dos
+  //    filas va en un solo renglón, con la suma.
+  let corte: ErrorMTR | null = null;
+  for (const grupo of grupos.values()) {
+    const renglones: { api: Json; cantidad: number; filas: Json[] }[] = [];
+    const porArticulo = new Map<string, { api: Json; cantidad: number; filas: Json[] }>();
+    grupo.filas.forEach((f) => {
+      const api = idApiMTR(f.mtr_id);
+      const clave = claveApi(api);
+      if (!porArticulo.has(clave)) {
+        const r = { api, cantidad: 0, filas: [] as Json[] };
+        porArticulo.set(clave, r);
+        renglones.push(r);
+      }
+      const r = porArticulo.get(clave)!;
+      r.cantidad += Number(f.cantidad);
+      r.filas.push(f);
+    });
+
+    for (let i = 0; i < renglones.length; i += TAM_LOTE) {
+      const lote = renglones.slice(i, i + TAM_LOTE);
+      const filasLote = lote.flatMap((r) => r.filas);
+      if (corte) {
+        await anotarYGuardar(filasLote, fallo(corte.message));
+        continue;
+      }
+      // La referencia queda anotada ANTES de mandar: si la respuesta se pierde, al reintentar se
+      // le pregunta a MTR por ella y no se mueve dos veces
+      const referencia = `CD-${crypto.randomUUID()}`;
+      const avisoRef = await anotar(auth, filasLote.map((f) => f.id), { mtr_referencia: referencia });
+      if (avisoRef) {
+        await anotarYGuardar(filasLote, fallo(`No se mandó: ${avisoRef}`));
+        continue;
+      }
+      const pedido = {
+        deposito_origen_id: grupo.origen,
+        deposito_destino_id: grupo.destino,
+        referencia,
+        recibida: true,
+        observacion: observacionTransferencia(filasLote),
+        renglones: lote.map((r) => ({ ...r.api, cantidad: r.cantidad })),
+      };
+
+      let data: Json = null;
+      try {
+        data = await mtr("/stock/transferencias", { metodo: "POST", cuerpo: pedido, clave: referencia });
+      } catch (e) {
+        if (!(e instanceof ErrorMTR)) throw e;
+        const rechazados: Json[] = Array.isArray(e.datos?.rechazados) ? e.datos.rechazados : [];
+        if (e.http !== null && HTTP_SIN_MOVER.has(e.http)) {
+          // MTR no movió nada: cada renglón con su motivo (o el general)
+          for (const [j, r] of lote.entries()) {
+            const rech = rechazados.find((x) => Number(x?.renglon) === j + 1);
+            await anotarYGuardar(r.filas, fallo(rech?.mensaje || e.message));
+          }
+          if (ERRORES_DE_CUENTA.has(e.codigo) || e.codigo.startsWith("transferencias_")) corte = e;
+        } else {
+          // Se cortó o MTR falló: puede haber llegado. Queda la referencia para averiguarlo.
+          await anotarYGuardar(
+            filasLote,
+            fallo(`No se sabe si llegó a MTR (${e.message}). Tocá «Reintentar»: si llegó, no se manda de nuevo.`, true),
+          );
+        }
+        continue;
+      }
+
+      const tr = data?.transferencia ?? null;
+      const rechazados: Json[] = Array.isArray(data?.rechazados) ? data.rechazados : [];
+      const avisosMtr: string[] = Array.isArray(data?.avisos) ? data.avisos.map(String) : [];
+      const enTr = articulosDe(tr);
+      if (tr) {
+        transferencias.push({
+          id: tr.id,
+          numero: tr.numero ?? null,
+          estado: tr.estado ?? null,
+          unidades: tr.unidades ?? null,
+          ya_existia: data?.ya_existia === true,
+          avisos: avisosMtr,
+        });
+      }
+      for (const [j, r] of lote.entries()) {
+        const rech = rechazados.find((x) => Number(x?.renglon) === j + 1);
+        if (rech) await anotarYGuardar(r.filas, fallo(rech.mensaje || rech.error || "MTR rechazó este renglón."));
+        else if (tr && enTr.has(claveApi(r.api))) await anotarYGuardar(r.filas, anotacionTransferido(tr, avisosMtr));
+        else {
+          await anotarYGuardar(
+            r.filas,
+            fallo("MTR no confirmó este renglón. Tocá «Reintentar»: si llegó, no se manda de nuevo.", true),
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    movimientos: ids.map((id) => ({ id, ...(resultado.get(id) ?? { estado: null, omitido: true }) })),
+    transferencias,
+    aviso: avisos.length ? avisos.join(" ") : null,
+  };
+}
+
+// Las últimas transferencias de MTR (para probar el token y ver cómo vienen)
+async function listarTransferencias(cuerpo: Json) {
+  const q = new URLSearchParams({ por_pagina: String(Math.min(Math.max(Number(cuerpo?.por_pagina) || 5, 1), 50)) });
+  if (cuerpo?.referencia) q.set("referencia", String(cuerpo.referencia));
+  if (cuerpo?.por_api === true) q.set("por_api", "true");
+  const data = await mtr(`/stock/transferencias?${q}`);
+  return { ok: true, transferencias: data?.results ?? [], hay_mas: data?.hay_mas ?? null };
+}
+
+// MTR dice qué haría con una transferencia, sin mover nada
+async function probarTransferencia(cuerpo: Json) {
+  const renglones: Json[] = Array.isArray(cuerpo?.renglones) ? cuerpo.renglones : [];
+  const okRenglon = (r: Json) =>
+    esEntero(r?.variante_id) !== esEntero(r?.producto_id) && esNumero(r?.cantidad) && r.cantidad > 0;
+  if (!esEntero(cuerpo?.deposito_origen_id) || !esEntero(cuerpo?.deposito_destino_id) ||
+      !renglones.length || renglones.length > TAM_LOTE || !renglones.every(okRenglon)) {
+    throw new ErrorMTR("validation", "Faltan los depósitos o los renglones (hasta 50) están mal armados.", 400);
+  }
+  try {
+    const data = await mtr("/stock/transferencias", {
+      metodo: "POST",
+      cuerpo: {
+        deposito_origen_id: cuerpo.deposito_origen_id,
+        deposito_destino_id: cuerpo.deposito_destino_id,
+        recibida: true,
+        dry_run: true,
+        observacion: "Prueba de Control de Depósito (no mueve nada)",
+        renglones: renglones.map((r) => ({
+          ...(esEntero(r.variante_id) ? { variante_id: r.variante_id } : { producto_id: r.producto_id }),
+          cantidad: r.cantidad,
+        })),
+      },
+    });
+    return { ok: true, respuesta: data };
+  } catch (e) {
+    if (!(e instanceof ErrorMTR) || e.http !== 422) throw e;
+    return { ok: true, respuesta: e.datos, http: e.http };
+  }
+}
+
+// ─────────────────────────────────────────────
 // Entrada
 // ─────────────────────────────────────────────
 
@@ -411,7 +772,7 @@ Deno.serve(async (req: Request) => {
     return responder({
       ok: false,
       error: "sin_permiso",
-      message: "Tu usuario no tiene permiso para el conteo de inventario.",
+      message: "Tu usuario no tiene permiso de stock.",
     }, 403);
   }
 
@@ -425,6 +786,12 @@ Deno.serve(async (req: Request) => {
         return responder(await movimientos(cuerpo));
       case "ajustar":
         return responder(await ajustar(cuerpo, auth, esAdmin));
+      case "transferir":
+        return responder(await transferir(cuerpo, auth));
+      case "transferencias":
+        return responder(await listarTransferencias(cuerpo));
+      case "probar_transferencia":
+        return responder(await probarTransferencia(cuerpo));
       default:
         return responder({ ok: false, error: "validation", message: "Acción desconocida." }, 400);
     }
