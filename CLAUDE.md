@@ -215,7 +215,14 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
   Probado: las reglas de la base con un usuario de stock y rollback; el token lee transferencias y
   MTR acepta la simulación (`dry_run`) de Gaona (21) → Depósito principal (6), así que el token
   tiene `stock_transferencias:write` y la opción de MTR está prendida; la web publicada busca bien
-  en el catálogo real. Todavía no se hizo ninguna transferencia real.
+  en el catálogo real. Primera transferencia real: TR-2026-0026 (19/12).
+  **Interdepósitos de antes, a mano (21/12/2026):** los del 18/12 (Gaona → Concordia) se mandaron
+  como TR-2026-0030 (8 de 9, 1.224 u.). Para eso, en el SQL Editor, dentro de un `do $$` se apagó
+  solo el trigger `stock_mov_mtr` (la auditoría siguió), se les puso `mtr_id` y `mtr_estado =
+  'pendiente'`, se volvió a prender el trigger y se mandaron con `pasarInterdepositosAMTR(ids)`
+  desde la web publicada. Ojo: el inventario de Gaona se cargó esa misma tarde, después de sacarlos,
+  así que Gaona quedó en MTR 1.224 u. por debajo de lo contado (el usuario eligió transferir igual).
+  El FIT0293 (40) no se mandó: en Gaona había 20.
 - `stock_movimientos` conserva la política vieja "Permitir todo a autenticados": en la base, cualquier
   usuario logueado puede **cargar** movimientos aunque no tenga `permiso_stock` (la UI lo oculta).
   Borrar/editar sí está restringido (dueño o admin).
