@@ -152,14 +152,15 @@ Definido en `design-system/control-deposito/MASTER.md`. Resumen:
 
 ## ⚠️ Secretos (leer antes de reutilizar este proyecto)
 
-Hoy la **clave privada de la cuenta de servicio de Google** está **embebida en el código**
-(`inspect_drive.js` y las dos Edge Functions `index.ts`), y quedó en el historial de git.
+La **clave de la cuenta de servicio de Google** (`robot-deposito`) vive como secreto de Supabase
+(`GOOGLE_SERVICE_ACCOUNT`, el JSON completo); la leen `conteo-envios-drive` y `andreani-listado`.
+Hasta el 22/12/2026 estuvo embebida en el código, con el repo público: esa clave (ID `a1dbba3b…`) sigue en
+el historial de git y **hay que borrarla en Google Cloud** una vez que las dos funciones anden con la
+nueva. `.vercelignore` evita que la web publique `supabase/`, los `inspect_*.js` y este archivo.
 
 Si vas a usar este proyecto como base:
-1. **Rotá/revocá** esa clave en Google Cloud Console y creá una cuenta de servicio nueva.
-2. Movela a **secrets** de la Edge Function (Supabase → Edge Functions → Secrets) y leela con
-   `Deno.env.get(...)` en vez de tenerla en el `.ts`.
-3. Usá **tu propio** proyecto Supabase y tu propia carpeta de Drive (reemplazá el `project-ref`,
+1. Creá tu propia cuenta de servicio de Google y cargá su clave como secreto, nunca en el código.
+2. Usá **tu propio** proyecto Supabase y tu propia carpeta de Drive (reemplazá el `project-ref`,
    la URL, la `anon key` y los IDs de `FOLDERS`).
 
 La `anon key` de Supabase sí es pública por diseño (la protege Row Level Security), pero conviene

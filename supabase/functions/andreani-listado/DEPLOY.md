@@ -13,8 +13,8 @@ al proyecto Supabase `veexubtrpaplivoyuuli`. Elegí una de las dos formas.
 4. Pegá todo el contenido de `index.ts` (esta misma carpeta).
 5. **Deploy**.
 
-> No hace falta configurar secrets: la cuenta de servicio de Google va embebida en el
-> código (igual que en el resto del proyecto).
+> Necesita el secreto `GOOGLE_SERVICE_ACCOUNT` (Edge Functions → Secrets) con el JSON completo de la
+> clave de la cuenta de servicio de Google. La clave nunca va en el código: el repo es público.
 
 ---
 

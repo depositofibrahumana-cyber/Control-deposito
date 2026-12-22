@@ -21,9 +21,10 @@ Hay que subirla **una sola vez** al proyecto Supabase `veexubtrpaplivoyuuli`
 4. Pegá todo el contenido de `index.ts` (esta misma carpeta).
 5. **Deploy**.
 
-> No hace falta configurar secrets: la cuenta de servicio de Google va embebida
-> en el código (igual que `andreani-listado`), y para guardar en `envios_diarios` usa
-> `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY`, que Supabase ya define en toda Edge Function.
+> Necesita el secreto `GOOGLE_SERVICE_ACCOUNT` (Edge Functions → Secrets) con el JSON completo de la
+> clave de la cuenta de servicio de Google. La clave nunca va en el código: el repo es público.
+> Para guardar en `envios_diarios` usa `SUPABASE_URL` y `SUPABASE_SERVICE_ROLE_KEY`, que Supabase ya
+> define en toda Edge Function.
 
 ---
 

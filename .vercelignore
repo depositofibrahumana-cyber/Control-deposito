@@ -1,0 +1,5 @@
+# Lo que no es parte del sitio: Vercel no lo publica
+supabase
+design-system
+inspect_*.js
+CLAUDE.md
