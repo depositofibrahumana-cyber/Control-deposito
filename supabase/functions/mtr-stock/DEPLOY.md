@@ -30,7 +30,7 @@ Para los interdepósitos, además `supabase/migrations/20261219_interdeposito_tr
 
 En MTR → **Configuración → Para tu programador → Claves para otros sistemas**:
 
-1. Crear un token con estos permisos (scopes): `productos:read`, `stock:read`,
+1. Crear un token con estos permisos (scopes): `productos:read`, `stock:read`, `pedidos:read`,
    `stock_movimientos:read` y `stock:write`. Para los interdepósitos, además
    `stock_transferencias:read` y `stock_transferencias:write`.
 2. **No** limitarlo por IP: Supabase no tiene una IP fija.

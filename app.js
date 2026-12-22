@@ -3769,6 +3769,7 @@ async function cargarPlanillaCatalogo(archivo) {
 /* ---------- Excel para MTR ---------- */
 
 async function abrirExcelMTR() {
+  if (SUBIDA_MTR_FRENADA) { avisarSubidaFrenada(); return; }
   conteo.envio = null;
   $c('cx-paso-planilla').classList.add('hidden');
   $c('cx-resultado').classList.add('hidden');
@@ -4221,7 +4222,7 @@ const AYUDA_ERRORES_MTR = {
   sin_token: 'Falta cargar el token de MTR en Supabase: Edge Functions → Secrets → <code>MTR_API_TOKEN</code>.',
   sin_migracion: 'Falta correr en Supabase la migración <code>20261215b_inventario_ajustes_mtr.sql</code>.',
   ajuste_stock_apagado: 'En MTR falta prender «Permitir ajustar stock por API» (Configuración → Para tu programador → Claves para otros sistemas).',
-  insufficient_scope: 'Al token de MTR le faltan permisos: tiene que tener productos:read, stock:read, stock_movimientos:read y stock:write.',
+  insufficient_scope: 'Al token de MTR le faltan permisos: tiene que tener productos:read, stock:read, stock_movimientos:read, stock:write y pedidos:read.',
   ip_not_allowed: 'El token de MTR está limitado a algunas IP: sacale esa restricción (Supabase no tiene IP fija).',
   invalid: 'MTR no reconoce el token. Generá uno nuevo en MTR y cargalo en Supabase.',
   expired: 'El token de MTR venció. Generá uno nuevo en MTR y cargalo en Supabase.',
@@ -4262,7 +4263,25 @@ function mostrarErrorMTR(err, { titulo = 'No se pudo preparar la subida', nota =
     </div>`);
 }
 
+// Frenada desde el 22/12/2026. Al cargar un conteo, MTR da por salidos los pedidos de Mercado Libre en
+// reparto: les saca la reserva y no los descuenta al entregarse. La web solo resta lo ya entregado, así
+// que lo vendido después de contar y sin entregar quedaba de más (el 17/12, unas 240 u.).
+// Se destraba cuando la cuenta reste esos pedidos: el token necesita pedidos:read (ver DEPLOY.md).
+const SUBIDA_MTR_FRENADA = true;
+
+function avisarSubidaFrenada() {
+  openModal('conteoMtrModal');
+  mensajeMTR(`
+    <div class="cx-aviso"><strong>La subida a MTR está frenada</strong>
+      La web todavía no resta lo que se vendió por Mercado Libre después de contar y no se entregó, y el stock
+      quedaría de más. Lo contado está guardado y sigue pendiente.</div>
+    <p>Si algo es urgente, cargalo a mano en MTR: poné lo que hay en el estante, sin contar lo que ya está
+      vendido por Mercado Libre.</p>
+    <div class="form-actions"><button type="button" class="btn-primary" data-cm="cerrar">Cerrar</button></div>`);
+}
+
 async function abrirSubidaMTR() {
+  if (SUBIDA_MTR_FRENADA) { avisarSubidaFrenada(); return; }
   $c('cm-confirmar-tiendas').checked = false;
   openModal('conteoMtrModal');
   await prepararSubidaMTR();

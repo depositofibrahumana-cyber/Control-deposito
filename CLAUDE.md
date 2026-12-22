@@ -305,6 +305,14 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     cada rechazado queda como error y pendiente, con el mensaje de MTR, y la revisión dice dónde se
     sube el tope. Además, la web no da por igual un «sin cambio» cuyo stock no coincide.
     **Hay que volver a desplegar `mtr-stock`.** La documentación de MTR no dice el formato de `GET /stock`.
+  - **Subida frenada (22/12/2026, `SUBIDA_MTR_FRENADA` en `app.js`):** «Subir a MTR» y el Excel solo
+    muestran un aviso. Un ajuste «Conteo físico» en MTR da por salidos los pedidos de Mercado Libre en
+    reparto del artículo: les saca la reserva y no los descuenta al entregarse. La web resta solo lo
+    entregado (`entrega_pedido`), así que lo vendido después de contar y sin entregar queda de más (el
+    17/12, unas 240 u.; el 22/12 una corrección soltó 148 reservas). Para destrabarla hay que restar esos
+    pedidos con `GET /api/public/pedidos`: el token necesita `pedidos:read` (no lo tiene, y tampoco
+    `productos:read` ni `stock:read`; lo cambia el administrador de MTR). Ojo: los de Full no salen del
+    depósito principal, y falta ver qué campos trae la respuesta (depósito, canal, talle).
   - **Cargar desde WhatsApp** (botón «Pegar de WhatsApp» en «Contar»; secciones «Cargar desde
     WhatsApp» de `app.js`). Los que cuentan mandan lo contado por WhatsApp, cada uno a su manera; se
     pega el mensaje (o varios juntos) y se lee renglón por renglón **en el navegador** (sin servicios
