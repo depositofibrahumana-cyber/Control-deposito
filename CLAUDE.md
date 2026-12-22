@@ -280,8 +280,8 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     (`MTR_TANDA`), cada renglón se anota `enviando` antes de mandarlo, la función
     repite el pedido con la misma clave, y `separarMovimientosMTR` (`app.js`) busca los que quedaron sin
     respuesta por artículo, cantidad y hora. Si no aparecen, no se pueden volver a mandar por 10 minutos.
-    La búsqueda en la web funciona también con la función vieja; lo demás necesita **volver a desplegar
-    `mtr-stock`**. Ver
+    **Instalado el 22/12/2026** (web publicada y `mtr-stock` desplegada, mismo SHA-256 que d321587); falta
+    verlo en una subida real. Ver
     `supabase/functions/mtr-stock/DEPLOY.md`. API: https://app.mtrpymes.com.ar/docs/api.
     **Instalado el 15/12/2026:** token en Supabase (`MTR_API_TOKEN`), migración corrida y función
     desplegada (mismo SHA-256 que el repo).
