@@ -29,7 +29,7 @@
 //   }
 //
 //  Deploy: Supabase Dashboard → Edge Functions → New function → pegar este código.
-//  No requiere secrets (la cuenta de servicio va embebida, igual que el resto del repo).
+//  Requiere el secreto GOOGLE_SERVICE_ACCOUNT (ver DEPLOY.md).
 // ============================================================
 
 import { SignJWT, importPKCS8 } from "npm:jose@5";
