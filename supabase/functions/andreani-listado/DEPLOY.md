@@ -49,11 +49,13 @@ Si la fecha elegida no tiene carpeta en Drive (Andreani/DD-MM), avisa "No hay et
   servicio y el tracking es una línea de solo dígitos). Cada fila devuelve
   `formato: "viejo" | "nuevo"` para saber cuál se usó.
 - Si Andreani vuelve a cambiar la etiqueta, el Excel sale vacío. Para ver el texto
-  crudo de los PDFs y ajustar el parser, llamá a la función con `debug`:
+  crudo de los PDFs y ajustar el parser, llamá a la función con `debug` y la sesión de un usuario con permiso (la
+  anon key sola no alcanza):
 
   ```bash
-  curl -s -X POST "https://veexubtrpaplivoyuuli.supabase.co/functions/v1/andreani-listado" -H "Content-Type: application/json" -H "Authorization: Bearer <ANON_KEY>" -d '{"date":"24-07","debug":true}'
+  curl -s -X POST "https://veexubtrpaplivoyuuli.supabase.co/functions/v1/andreani-listado" -H "Content-Type: application/json" -H "Authorization: Bearer <ACCESS_TOKEN_DEL_USUARIO>" -d '{"date":"24-07","debug":true}'
   ```
 - El selector usa formato `YYYY-MM-DD`; la función lo convierte a `DD-MM` (nombre de las
   carpetas en Drive). También acepta `DD-MM` o `DD-MM-YYYY`.
-- Permiso requerido para ver el botón: `carga_trabajo` o admin (igual que "Sincronizar pedidos").
+- Permiso requerido para ver el botón: `carga_trabajo` o admin (igual que "Sincronizar pedidos"). Desde el
+  22/12/2026 lo exige también la función: antes devolvía los datos con la anon key, que es pública.

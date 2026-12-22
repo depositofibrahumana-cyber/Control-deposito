@@ -13,6 +13,8 @@
 //  "N° de seguimiento:") y el nuevo (julio 2026, sin esas etiquetas).
 //
 //  Deploy: Supabase Dashboard → Edge Functions → New function → pegar este código.
+//  Solo atiende a usuarios logueados con permiso (admin o carga de trabajo): devuelve datos de
+//  clientes, y la anon key de la web es pública.
 //  Requiere el secreto GOOGLE_SERVICE_ACCOUNT (ver DEPLOY.md).
 // ============================================================
 
@@ -45,6 +47,35 @@ const CORS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+
+// ── Permiso: usuario logueado, admin o con permiso_carga_trabajo ──
+// Devuelve null si puede, o el error para responder. Ante la duda, no deja pasar.
+async function sinPermiso(req: Request): Promise<{ status: number; error: string } | null> {
+  const url = Deno.env.get("SUPABASE_URL") ?? "";
+  let anon = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+  if (!anon) {
+    // Las claves nuevas de Supabase (publishable), si ya no está la anon
+    try {
+      anon = String(Object.values(JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") ?? "{}"))[0] ?? "");
+    } catch { /* queda vacía: la consulta de abajo falla y no deja pasar */ }
+  }
+  const headers = { apikey: anon, Authorization: req.headers.get("Authorization") ?? "" };
+  try {
+    // La anon key no es de ningún usuario: acá responde con error
+    const resUsuario = await fetch(`${url}/auth/v1/user`, { headers, signal: AbortSignal.timeout(15_000) });
+    const id = resUsuario.ok ? (await resUsuario.json())?.id : null;
+    if (!id) return { status: 401, error: "Iniciá sesión en la web para generar el Excel de Andreani." };
+    const resPerfil = await fetch(
+      `${url}/rest/v1/profiles?id=eq.${encodeURIComponent(id)}&select=is_admin,permiso_carga_trabajo`,
+      { headers, signal: AbortSignal.timeout(15_000) },
+    );
+    const perfil = resPerfil.ok ? (await resPerfil.json())?.[0] : null;
+    if (perfil?.is_admin === true || perfil?.permiso_carga_trabajo === true) return null;
+    return { status: 403, error: "Tu usuario no tiene permiso para generar el Excel de Andreani." };
+  } catch {
+    return { status: 503, error: "No se pudo comprobar tu permiso. Probá de nuevo." };
+  }
+}
 
 // ── Google token (scope drive.readonly) ──
 async function getGoogleToken(): Promise<string> {
@@ -271,6 +302,12 @@ function normalizeDate(input: string): string {
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: CORS });
+
+  const rechazo = await sinPermiso(req);
+  if (rechazo) {
+    return new Response(JSON.stringify({ error: rechazo.error }),
+      { status: rechazo.status, headers: { ...CORS, "Content-Type": "application/json" } });
+  }
 
   try {
     const body = await req.json().catch(() => ({}));

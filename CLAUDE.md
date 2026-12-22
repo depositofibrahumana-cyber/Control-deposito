@@ -102,7 +102,7 @@ Al borrar una cuenta se conserva el historial: `audit_logs.user_id` no tiene FK 
 | Función | Qué hace |
 |---------|----------|
 | `conteo-envios-drive` | Cuenta los envíos de una fecha leyendo las carpetas de Drive y guarda el conteo en `envios_diarios`. Alimenta el dashboard. |
-| `andreani-listado` | Lee los PDF de `Andreani/DD-MM`, parsea destinatario + tracking y arma el Excel. |
+| `andreani-listado` | Lee los PDF de `Andreani/DD-MM`, parsea destinatario + tracking y arma el Excel. Solo atiende a admin o `permiso_carga_trabajo`. |
 | `manage-users` | Alta/baja/edición de usuarios (usada por el panel de admin). |
 | `mtr-stock` | Puente con la API pública de MTR: catálogo, movimientos y ajustes de stock («Subir a MTR» del conteo) y transferencias entre depósitos (los interdepósitos). Guarda el token de MTR como secreto (`MTR_API_TOKEN`). |
 
