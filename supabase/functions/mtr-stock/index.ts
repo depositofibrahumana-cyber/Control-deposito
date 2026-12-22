@@ -54,6 +54,10 @@ const POR_PAGINA = 200; // máximo de MTR
 const MAX_PAGINAS = 100; // freno: hasta 20.000 filas por consulta
 const MAX_RENGLONES = 3000;
 const TIMEOUT_MS = 30_000;
+// Al grabar ajustes MTR tarda cerca de 1 s por renglón (17/12/2026): se le da más tiempo
+const TIMEOUT_AJUSTE_MS = 55_000;
+const ESPERA_REINTENTO_MS = 5_000;
+const LIMITE_REINTENTO_MS = 80_000; // Supabase corta la función a los 150 s: después de esto no se reintenta
 
 // Errores de MTR que van a repetirse en todos los lotes: no tiene sentido seguir mandando
 const ERRORES_DE_CUENTA = new Set([
@@ -95,7 +99,7 @@ const esNumero = (n: unknown) => typeof n === "number" && Number.isFinite(n);
 // Si MTR pide esperar (429) y es menos de un minuto, espera y reintenta una vez.
 async function mtr(
   ruta: string,
-  opciones: { metodo?: string; cuerpo?: Json; clave?: string } = {},
+  opciones: { metodo?: string; cuerpo?: Json; clave?: string; timeout?: number } = {},
   reintento = true,
 ): Promise<Json> {
   const token = Deno.env.get("MTR_API_TOKEN");
@@ -116,13 +120,18 @@ async function mtr(
       method: opciones.metodo || "GET",
       headers,
       body: opciones.cuerpo !== undefined ? JSON.stringify(opciones.cuerpo) : undefined,
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(opciones.timeout ?? TIMEOUT_MS),
     });
   } catch (e) {
     throw new ErrorMTR("sin_conexion", `No se pudo conectar con MTR (${e instanceof Error ? e.message : e}).`);
   }
 
-  const texto = await res.text();
+  let texto: string;
+  try {
+    texto = await res.text();
+  } catch (e) {
+    throw new ErrorMTR("sin_conexion", `Se cortó la respuesta de MTR (${e instanceof Error ? e.message : e}).`);
+  }
   let data: Json = null;
   try {
     data = texto ? JSON.parse(texto) : null;
@@ -332,7 +341,30 @@ function resultadosAjuste(lote: Json[], data: Json): Json[] {
 }
 // (fin de resultadosAjuste)
 
+// No se sabe si MTR grabó: no contestó, falló a mitad de camino o todavía está con ese pedido
+const esIncierto = (e: ErrorMTR) => e.http === null ? e.codigo === "sin_conexion" : e.http >= 500 || e.http === 409;
+
+// Graba un lote. Si no se sabe si entró, se repite UNA vez el mismo pedido con la misma
+// Idempotency-Key: MTR no lo aplica dos veces y contesta cómo quedó.
+async function grabarLote(pedido: Json, clave: string, inicio: number): Promise<Json> {
+  const enviar = () => mtr("/stock/ajustes", { metodo: "POST", cuerpo: pedido, clave, timeout: TIMEOUT_AJUSTE_MS });
+  try {
+    return await enviar();
+  } catch (e) {
+    if (!(e instanceof ErrorMTR) || !esIncierto(e) || Date.now() - inicio > LIMITE_REINTENTO_MS) throw e;
+    await esperar(ESPERA_REINTENTO_MS);
+    try {
+      return await enviar();
+    } catch (e2) {
+      // El primer pedido puede haber entrado: aunque el segundo traiga otro error, sigue la duda
+      if (e2 instanceof ErrorMTR && !esIncierto(e2)) e2.http = null, e2.codigo = "sin_conexion";
+      throw e2;
+    }
+  }
+}
+
 async function ajustar(cuerpo: Json, auth: string, esAdmin: boolean) {
+  const inicioFuncion = Date.now();
   const prueba = cuerpo?.dry_run !== false;
   if (!prueba && !esAdmin) {
     throw new ErrorMTR("sin_permiso", "Solo un administrador puede grabar el stock en MTR.", 403);
@@ -409,22 +441,51 @@ async function ajustar(cuerpo: Json, auth: string, esAdmin: boolean) {
         observacion,
       })),
     };
+    // Se anota ANTES de mandar, con la diferencia: si la respuesta se pierde (o la función se corta),
+    // la web busca ese ajuste en MTR en vez de tomarlo por una venta y mandarlo otra vez
+    if (!prueba) {
+      const problema = await registrarAjustes(
+        auth,
+        lote.map((r) => ({
+          inventario_id: inventarioId,
+          mtr_id: r.ref,
+          deposito_id: depositoId,
+          estado: "enviando",
+          contado: Number.isInteger(r.contado) ? r.contado : null,
+          diferencia: r.diferencia ?? null,
+        })),
+      );
+      if (problema) {
+        lote.forEach((r) => resultados.push({ ref: r.ref, estado: "error", mensaje: `No se mandó a MTR. ${problema}` }));
+        continue;
+      }
+    }
     try {
-      const data = await mtr("/stock/ajustes", {
-        metodo: "POST",
-        cuerpo: pedido,
-        clave: prueba ? undefined : `${clave}-${i / TAM_LOTE + 1}`,
-      });
+      const data = prueba
+        ? await mtr("/stock/ajustes", { metodo: "POST", cuerpo: pedido })
+        : await grabarLote(pedido, `${clave}-${i / TAM_LOTE + 1}`, inicioFuncion);
       resultados.push(...resultadosAjuste(lote, data));
     } catch (e) {
       if (!(e instanceof ErrorMTR)) throw e;
       // Si MTR respondió con error (422: no entró ningún renglón), no grabó nada del lote: cada
-      // renglón con su motivo, o el general. Si no respondió (se cortó), la web vuelve a comparar.
+      // renglón con su motivo, o el general. Si no se sabe, queda «incierto» con la diferencia que se
+      // mandó: al revisar de nuevo, la web lo busca entre los movimientos de MTR.
+      const incierto = !prueba && esIncierto(e);
       const rechazados: Json[] = Array.isArray(e.datos?.rechazados) ? e.datos.rechazados : [];
       lote.forEach((r, j) => {
         const rech = rechazados.find((x) =>
           traeArticulo(x) ? claveRenglon(x) === claveRenglon(r) : Number(x?.renglon) === j + 1
         );
+        if (incierto) {
+          resultados.push({
+            ref: r.ref,
+            estado: "incierto",
+            error: e.codigo,
+            diferencia: r.diferencia ?? null,
+            mensaje: `No se sabe si entró en MTR: ${e.message} Revisá de nuevo en unos minutos.`,
+          });
+          return;
+        }
         resultados.push({
           ref: r.ref,
           estado: "error",

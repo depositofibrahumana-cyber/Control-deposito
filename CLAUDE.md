@@ -249,7 +249,9 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     **reemplaza**; el total de un artículo es la **suma de sus sectores**. Conteo a ciegas: la grilla
     no muestra el stock de MTR.
   - **Excel para MTR:** con una planilla **recién bajada** de MTR, la web pone en «Stock nuevo» el
-    total de cada artículo pendiente y deja el resto igual. Toca solo esas celdas del XML con JSZip
+    total de cada artículo pendiente, más lo que se movió en MTR después de contarlo (igual que «Subir a
+    MTR»: `movidosParaExcelMTR`, desde el 22/12/2026), y deja el resto igual. Si no puede leer los
+    movimientos, el Excel lleva lo contado tal cual y la revisión lo avisa. Toca solo esas celdas del XML con JSZip
     (`completarPlanillaMTR`): conserva colores, protección y la hoja de instrucciones. Antes de
     ofrecer la descarga relee el archivo generado y lo compara con lo esperado. Después, «Ya lo
     apliqué en MTR» marca esos conteos como subidos (`inventario_marcar_subidos`).
@@ -270,7 +272,16 @@ El **token de la API de MTR** se hizo bien desde el principio: vive solo como se
     movió en MTR después del último conteo del artículo (ventas y entregas restan; sin los ajustes
     propios, que se excluyen por `movimiento_id` y por token). MTR prueba el ajuste (`dry_run`) y se
     muestra la revisión; al aplicar se manda la **diferencia** contra lo que MTR tenía en la prueba.
-    Esto resuelve las ventas entre el conteo y la subida (el Excel las pisa). Ver
+    Esto resuelve las ventas entre el conteo y la subida.
+    **Si MTR no contesta al grabar** (corregido el 22/12/2026): el 17/12, tres cortes seguidos bajaron el
+    FIT0117 violeta de a 22 tres veces, porque el ajuste cortado no tenía `movimiento_id` y al revisar de
+    nuevo se tomaba por una venta. MTR graba cerca de un renglón por segundo y los
+    lotes de 50 pasaban los 30 s de espera: ese día no contestó ninguno. Ahora se manda de a 20
+    (`MTR_TANDA`), cada renglón se anota `enviando` antes de mandarlo, la función
+    repite el pedido con la misma clave, y `separarMovimientosMTR` (`app.js`) busca los que quedaron sin
+    respuesta por artículo, cantidad y hora. Si no aparecen, no se pueden volver a mandar por 10 minutos.
+    La búsqueda en la web funciona también con la función vieja; lo demás necesita **volver a desplegar
+    `mtr-stock`**. Ver
     `supabase/functions/mtr-stock/DEPLOY.md`. API: https://app.mtrpymes.com.ar/docs/api.
     **Instalado el 15/12/2026:** token en Supabase (`MTR_API_TOKEN`), migración corrida y función
     desplegada (mismo SHA-256 que el repo).

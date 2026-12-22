@@ -3793,6 +3793,30 @@ async function abrirExcelMTR() {
   $c('cx-paso-planilla').classList.remove('hidden');
 }
 
+// Lo que se movió en MTR después de contar cada artículo, para restarlo en el Excel (la planilla fija
+// el stock: sin esto, lo entregado después del conteo vuelve a aparecer). Mismas reglas que «Subir a MTR».
+// Falla si no se puede saber: el Excel sale igual, con un aviso.
+async function movidosParaExcelMTR(pendientes, nombreDeposito) {
+  if (!nombreDeposito) throw new Error('la planilla no dice de qué depósito es');
+  const [estado, ajustes] = await Promise.all([
+    conteo.mtr.estado || llamarMTR('estado'),
+    getAjustesMTR(conteo.inventario.id)
+  ]);
+  conteo.mtr.estado = estado;
+  const deposito = (estado.depositos || []).find(d => claveTexto(d.nombre) === claveTexto(nombreDeposito));
+  if (!deposito) throw new Error(`MTR no tiene un depósito «${nombreDeposito}»`);
+  const movs = await llamarMTR('movimientos', { desde: desdeMovimientosMTR(pendientes), deposito_id: deposito.deposito_id });
+  if (movs.completo === false) throw new Error('MTR devolvió demasiados movimientos y puede faltar alguno');
+  const { porClave, enDuda } = separarMovimientosMTR(movs.movimientos || [], ajustes, deposito.deposito_id);
+  return new Map(pendientes.map(p => {
+    const api = idApiMTR(p.mtr_id);
+    return [p.mtr_id, {
+      ...movidoDesdeConteo(p.filas, (api && porClave.get(claveApiMTR(api))) || []),
+      enDuda: enDuda.has(p.mtr_id)
+    }];
+  }));
+}
+
 async function prepararExcelMTR(archivo) {
   const estado = texto => mostrarEstadoPlanilla('conteo-excel-zona', 'conteo-excel-estado', 'conteo-excel-estado-texto', texto);
   estado('Completando la planilla…');
@@ -3804,15 +3828,34 @@ async function prepararExcelMTR(archivo) {
 
     const cambios = [];
     const faltan = [];
-    articulosPendientesConteo().forEach(p => {
+    const pendientes = articulosPendientesConteo();
+    let movidos = new Map();
+    let sinMovidos = null; // por qué no se pudo restar lo movido después de contar
+    if (pendientes.some(p => enPlanilla.get(p.mtr_id)?.lleva_stock)) {
+      estado('Trayendo lo que se movió en MTR desde que contaste…');
+      try {
+        movidos = await movidosParaExcelMTR(pendientes, planilla.deposito);
+      } catch (err) {
+        console.warn('[Conteo] Excel sin lo movido en MTR:', err);
+        sinMovidos = err.message;
+      }
+      estado('Completando la planilla…');
+    }
+    pendientes.forEach(p => {
       const fila = enPlanilla.get(p.mtr_id);
       if (!fila || !fila.lleva_stock) { faltan.push(p); return; }
       const mtr = fila.stockActual ?? 0;
-      cambios.push({ ...p, art: conteo.porId.get(p.mtr_id) || fila, mtr, diferencia: p.total - mtr });
+      const mov = movidos.get(p.mtr_id) || { movido: 0 };
+      const bruto = p.total + mov.movido;
+      const queda = Math.max(0, bruto);
+      cambios.push({
+        ...p, ...mov, art: conteo.porId.get(p.mtr_id) || fila, mtr,
+        queda, negativo: bruto < 0, diferencia: queda - mtr
+      });
     });
     if (!cambios.length) throw new Error('ningún artículo contado está en esta planilla. ¿Es la de MTR del depósito que contaste?');
 
-    const valores = new Map(cambios.map(c => [c.mtr_id, c.total]));
+    const valores = new Map(cambios.map(c => [c.mtr_id, c.queda]));
     const blob = await completarPlanillaMTR(buffer, planilla, valores);
 
     // Control: se lee el archivo generado y tiene que tener exactamente lo esperado
@@ -3831,6 +3874,7 @@ async function prepararExcelMTR(archivo) {
     conteo.envio = {
       cambios: cambios.sort((a, b) => Math.abs(b.diferencia) - Math.abs(a.diferencia)),
       faltan,
+      sinMovidos,
       blob,
       hasta: new Date(ultimo + 1).toISOString(),
       nombre: archivo.name.replace(/\.xlsx$/i, '') + '-con-conteo.xlsx',
@@ -3865,13 +3909,31 @@ function renderEnvioMTR() {
   $c('cx-cambian').textContent = fmtNum(env.cambios.length);
   $c('cx-contado').textContent = fmtNum(contado);
   $c('cx-contado-desc').textContent = `MTR tenía ${fmtNum(mtr)}`;
-  $c('cx-diferencia').textContent = conSigno(contado - mtr);
+  $c('cx-diferencia').textContent = conSigno(env.cambios.reduce((s, c) => s + c.diferencia, 0));
 
   const nombre = c => {
     const p = conteo.productoDeId.get(c.mtr_id);
     return escaparHtml(p?.producto || c.art.producto || c.mtr_id);
   };
+  const lista = (arr, extra = () => '') => arr.slice(0, 5).map(c => `${nombre(c)}${extra(c)}`).join(', ') + (arr.length > 5 ? '…' : '');
   const avisos = [];
+  if (env.sinMovidos) {
+    avisos.push(`<div class="cx-aviso"><strong>No se pudo restar lo entregado después de contar</strong>
+      Este Excel lleva lo contado tal cual: si desde el conteo se vendió o se movió algo, en MTR va a quedar stock de más.
+      Probá con «Usar otra planilla» en unos minutos, o usá este Excel solo si no salió nada desde que contaste.
+      <span class="cx-detalle">Motivo: ${escaparHtml(env.sinMovidos)}</span></div>`);
+  }
+  const enDuda = env.cambios.filter(c => c.enDuda);
+  if (enDuda.length) {
+    avisos.push(`<div class="cx-aviso"><strong>Se mandaron a MTR hace unos minutos y no contestó</strong>
+      Esperá 10 minutos antes de aplicar este Excel, por si ese ajuste entra después: ${lista(enDuda)}.</div>`);
+  }
+  const negativos = env.cambios.filter(c => c.negativo);
+  if (negativos.length) {
+    avisos.push(`<div class="cx-aviso"><strong>Se entregó más de lo contado</strong>
+      Después de contar salió más de lo que había: quedan en 0. Revisalos: ${lista(negativos)}.</div>`);
+  }
+  avisos.push(avisoAjustadosAMano(env.cambios.filter(c => c.ajustadoAMano), lista));
   if (env.faltan.length) {
     avisos.push(`<div class="cx-aviso"><strong>${env.faltan.length} ${env.faltan.length === 1 ? 'artículo contado no está' : 'artículos contados no están'} en esta planilla</strong>
       No se suben y siguen pendientes: ${env.faltan.slice(0, 5).map(f => {
@@ -3894,13 +3956,17 @@ function renderEnvioMTR() {
     const sectores = c.sectores.length > 1
       ? `<span class="cx-detalle">${c.sectores.map(s => `${escaparHtml(s.sector)}: ${fmtNum(s.cantidad)}`).join(' + ')}</span>` : '';
     const clase = c.diferencia > 0 ? 'dif-pos' : c.diferencia < 0 ? 'dif-neg' : '';
+    const movido = env.sinMovidos ? '?' : !c.movido ? '—'
+      : `${conSigno(c.movido)}${c.detalleMovido ? `<span class="cx-detalle">${escaparHtml(c.detalleMovido)}</span>` : ''}`;
     return `
       <tr>
         <td class="cell-title"><div><strong>${nombre(c)}</strong>
           ${detalle ? `<span class="cx-detalle">${escaparHtml(detalle)}</span>` : ''}${sectores}</div></td>
         <td data-label="MTR hoy">${fmtNum(c.mtr)}</td>
-        <td data-label="Contado" style="font-weight: 600;">${fmtNum(c.total)}</td>
-        <td data-label="Diferencia" class="${clase}">${c.diferencia === 0 ? 'Igual' : conSigno(c.diferencia)}</td>
+        <td data-label="Contado">${fmtNum(c.total)}</td>
+        <td data-label="Movido después">${movido}</td>
+        <td data-label="Queda"><strong>${fmtNum(c.queda)}</strong>
+          <span class="cx-detalle ${clase}">${c.diferencia === 0 ? 'Igual' : conSigno(c.diferencia)}</span></td>
       </tr>`;
   }).join('');
 }
@@ -3945,6 +4011,7 @@ async function marcarSubidoMTR() {
 
 /* ---------- Subir a MTR por la API (Edge Function mtr-stock) ----------
    1. Trae lo pendiente, el catálogo de MTR y los movimientos de stock desde el primer conteo.
+      Lo que se mandó y MTR no contestó se busca ahí: si entró, no se manda de nuevo.
    2. Calcula cuánto tiene que quedar: lo contado + lo que se movió en MTR después de contar
       (ventas y entregas restan), sin contar los ajustes que hizo esta misma web.
    3. MTR prueba el ajuste (dry_run) y se muestra la revisión: no se graba nada todavía.
@@ -3952,6 +4019,8 @@ async function marcarSubidoMTR() {
       mientras se revisa, esa venta no se pisa. Después se marcan los conteos como subidos. */
 
 const MTR_VIGENCIA_CATALOGO_MS = 10 * 60 * 1000; // pasado este tiempo, el catálogo de MTR se vuelve a pedir
+// Renglones por pedido al aplicar. MTR graba cerca de uno por segundo: 50 no entraban en el tiempo de espera
+const MTR_TANDA = 20;
 const ZONA_EMPRESA = 'America/Argentina/Buenos_Aires';
 const fechaEmpresa = ms => new Date(ms).toLocaleDateString('en-CA', { timeZone: ZONA_EMPRESA }); // AAAA-MM-DD
 const codigoComparable = t => String(t ?? '').trim().toUpperCase();
@@ -4024,22 +4093,91 @@ const resumenMovidos = movs => {
   return [...porTipo].filter(([, n]) => n).map(([t, n]) => `${t} ${conSigno(n)}`).join(' · ');
 };
 
-// Para cada artículo pendiente: con qué ID va a MTR y cuánto tiene que quedar.
-// movido = lo que se movió en MTR después del último conteo del artículo (se descuenta si «descontar»).
-// entreSectores = lo que se movió entre el primer y el último sector contado (el total puede estar corrido).
-function calcularSubidaMTR({ pendientes, indice, movimientos, propios, descontar }) {
-  // Los ajustes de esta web no son ventas: fuera por movimiento_id, y lo de su token. Pero los
-  // interdepósitos que la web pasa a MTR con el mismo token sí mueven stock de verdad: esos se cuentan.
+const claveApiMTR = x => (x.variante_id ? `v${x.variante_id}` : `p${x.producto_id}`);
+const esTransferenciaMTR = m => /transfer/i.test(`${m.tipo} ${m.tipo_nombre}`);
+
+// Un ajuste que se mandó y no se supo si entró: MTR no contestó a tiempo o la función se cortó.
+// (Los «error» con ese mensaje son de antes del 22/12/2026, cuando no tenían estado propio.)
+const ajusteSinRespuesta = a => !a.movimiento_id && (['enviando', 'incierto'].includes(a.estado) ||
+  (a.estado === 'error' && /^No se pudo conectar con MTR/.test(a.mensaje || '')));
+const MTR_ANTES_MS = 5 * 60 * 1000;    // la anotación puede ser posterior al movimiento…
+const MTR_DESPUES_MS = 15 * 60 * 1000; // …o MTR puede tardar en grabarlo
+const MTR_ESPERA_DUDA_MS = 10 * 60 * 1000; // hasta acá, un ajuste sin respuesta todavía puede entrar
+
+// Movimientos de MTR por artículo, sin los ajustes que hizo esta web (no son ventas), y en enDuda
+// los artículos (mtr_id) mandados hace un momento que todavía no aparecen en MTR.
+// Los propios se reconocen por movimiento_id. Si MTR no contestó no hay movimiento_id: se buscan por
+// artículo, cantidad y hora. El 17/12/2026 no se buscaban, cada reintento tomaba el ajuste anterior
+// por una venta y lo restaba otra vez (FIT0117 violeta: −22 tres veces).
+function separarMovimientosMTR(movimientos, ajustes, depositoId, ahora = Date.now()) {
+  const propios = new Set(ajustes.map(a => a.movimiento_id).filter(Boolean));
+  const delToken = new Map();
+  movimientos.forEach(m => {
+    if (!m.token_id || esTransferenciaMTR(m)) return;
+    const clave = claveApiMTR(m);
+    if (!delToken.has(clave)) delToken.set(clave, []);
+    delToken.get(clave).push(m);
+  });
+  const enDuda = new Set();
+  ajustes.forEach(a => { // del más viejo al más nuevo: manda lo último de cada artículo
+    if (a.deposito_id !== depositoId) return;
+    if (!ajusteSinRespuesta(a)) { enDuda.delete(a.mtr_id); return; }
+    const api = idApiMTR(a.mtr_id);
+    const t = Date.parse(a.creado_en);
+    const hallado = api && (delToken.get(claveApiMTR(api)) || []).find(m => {
+      const tm = Date.parse(m.fecha);
+      return !propios.has(m.id) && tm >= t - MTR_ANTES_MS && tm <= t + MTR_DESPUES_MS &&
+        (a.diferencia === null || a.diferencia === undefined || Number(a.diferencia) === m.cantidad);
+    });
+    if (hallado) { propios.add(hallado.id); enDuda.delete(a.mtr_id); }
+    else if (ahora - t < MTR_ESPERA_DUDA_MS) enDuda.add(a.mtr_id);
+  });
+
+  // Fuera los propios y lo demás de su token. Pero los interdepósitos que la web pasa a MTR con el
+  // mismo token sí mueven stock de verdad: esos se cuentan.
   const tokensPropios = new Set(movimientos.filter(m => propios.has(m.id) && m.token_id).map(m => m.token_id));
-  const esTransferencia = m => /transfer/i.test(`${m.tipo} ${m.tipo_nombre}`);
   const porClave = new Map();
   movimientos.forEach(m => {
-    if (propios.has(m.id) || (m.token_id && tokensPropios.has(m.token_id) && !esTransferencia(m))) return;
-    const clave = m.variante_id ? `v${m.variante_id}` : `p${m.producto_id}`;
+    if (propios.has(m.id) || (m.token_id && tokensPropios.has(m.token_id) && !esTransferenciaMTR(m))) return;
+    const clave = claveApiMTR(m);
     if (!porClave.has(clave)) porClave.set(clave, []);
     porClave.get(clave).push({ ...m, t: Date.parse(m.fecha) });
   });
+  return { porClave, enDuda };
+}
 
+// Lo que se movió de un artículo contado (movs = sus movimientos en MTR).
+// movido = después de su último conteo. entreSectores = entre el primer y el último sector contado
+// (el total puede estar corrido). ajustadoAMano = lo que alguien ajustó en MTR (a mano o con una
+// planilla) después de contar.
+function movidoDesdeConteo(filas, movs) {
+  const tiempos = filas.map(f => Date.parse(f.actualizado_en));
+  const tRef = Math.max(...tiempos);
+  const tPrimero = Math.min(...tiempos);
+  const suma = arr => arr.reduce((s, m) => s + m.cantidad, 0);
+  const despues = movs.filter(m => m.t > tRef);
+  return {
+    tRef,
+    movido: suma(despues),
+    detalleMovido: resumenMovidos(despues),
+    entreSectores: filas.length > 1 ? suma(movs.filter(m => m.t > tPrimero && m.t <= tRef)) : 0,
+    ajustadoAMano: suma(despues.filter(m => m.quien === 'persona' && /ajuste/i.test(m.tipo)))
+  };
+}
+
+// Desde qué día pedirle los movimientos a MTR. Un día antes, por las dudas con la zona horaria:
+// después se filtra por la hora exacta
+const desdeMovimientosMTR = pendientes =>
+  fechaEmpresa(Math.min(...pendientes.flatMap(p => p.filas.map(f => Date.parse(f.actualizado_en)))) - 24 * 3600 * 1000);
+
+// Aviso compartido por la subida y el Excel
+const avisoAjustadosAMano = (arr, lista) => (!arr.length ? '' : `<div class="cx-aviso"><strong>Alguien los ajustó en MTR después de contar</strong>
+  A mano o con una planilla. Ese ajuste se suma a lo contado; si ya era para corregir este mismo conteo, quedaría
+  dos veces. Revisalos o volvé a contarlos: ${lista(arr, i => ` (${conSigno(i.ajustadoAMano)})`)}.</div>`);
+
+// Para cada artículo pendiente: con qué ID va a MTR y cuánto tiene que quedar (lo movido después de
+// contar se descuenta si «descontar»). porClave y enDuda: de separarMovimientosMTR.
+function calcularSubidaMTR({ pendientes, indice, porClave, enDuda, descontar }) {
   const items = [];
   const noEncontrados = [];
   pendientes.forEach(p => {
@@ -4049,22 +4187,15 @@ function calcularSubidaMTR({ pendientes, indice, movimientos, propios, descontar
       noEncontrados.push({ ...p, art, motivo });
       return;
     }
-    const tiempos = p.filas.map(f => Date.parse(f.actualizado_en));
-    const tRef = Math.max(...tiempos);
-    const tPrimero = Math.min(...tiempos);
-    const movs = porClave.get(api.variante_id ? `v${api.variante_id}` : `p${api.producto_id}`) || [];
-    const despues = movs.filter(m => m.t > tRef);
-    const movido = despues.reduce((s, m) => s + m.cantidad, 0);
-    const entreSectores = p.filas.length > 1
-      ? movs.filter(m => m.t > tPrimero && m.t <= tRef).reduce((s, m) => s + m.cantidad, 0) : 0;
+    const { tRef, ...mov } = movidoDesdeConteo(p.filas, porClave.get(claveApiMTR(api)) || []);
     // Lo cargado en MTR al artículo entero, sin talle ni color: no se puede repartir, solo se avisa
     const sinTalle = api.variante_id
       ? (porClave.get(`p${enMtr.producto?.producto_id}`) || []).filter(m => m.t > tRef).reduce((s, m) => s + m.cantidad, 0) : 0;
     const dadoDeBaja = api.variante_id ? (enMtr.activa === false || enMtr.producto?.activo === false) : enMtr.activo === false;
-    const bruto = p.total + (descontar ? movido : 0);
+    const bruto = p.total + (descontar ? mov.movido : 0);
     items.push({
       ...p, art, api, etiqueta: enMtr.etiqueta || '',
-      movido, detalleMovido: resumenMovidos(despues), entreSectores, sinTalle, dadoDeBaja,
+      ...mov, sinTalle, dadoDeBaja, enDuda: enDuda.has(p.mtr_id),
       queda: Math.max(0, bruto), negativo: bruto < 0
     });
   });
@@ -4118,7 +4249,7 @@ function mensajeMTR(html) {
 }
 
 // excel: ofrecer el Excel como alternativa (no después de aplicar a medias: pisaría lo que ya quedó en MTR)
-function mostrarErrorMTR(err, { titulo = 'No se pudo preparar la subida', nota = 'No cambió nada en MTR. Mientras tanto podés usar el Excel.', excel = true } = {}) {
+function mostrarErrorMTR(err, { titulo = 'No se pudo preparar la subida', nota = 'Esta revisión no cambió nada en MTR. Mientras tanto podés usar el Excel.', excel = true } = {}) {
   const ayuda = AYUDA_ERRORES_MTR[err.codigo];
   const repite = ['sin_funcion', 'sin_token', 'sin_permiso'].includes(err.codigo); // la ayuda ya dice lo mismo
   mensajeMTR(`
@@ -4201,16 +4332,13 @@ async function prepararSubidaMTR() {
     }
 
     mostrarPasoMTR('cargando', 'Trayendo lo que se movió en MTR desde que contaste…');
-    const primero = Math.min(...pendientes.flatMap(p => p.filas.map(f => Date.parse(f.actualizado_en))));
-    // Un día antes, por las dudas con la zona horaria: después se filtra por la hora exacta
-    const movs = await llamarMTR('movimientos', { desde: fechaEmpresa(primero - 24 * 3600 * 1000), deposito_id: depositoId });
+    const movs = await llamarMTR('movimientos', { desde: desdeMovimientosMTR(pendientes), deposito_id: depositoId });
     if (!vigente()) return;
 
     const { items, noEncontrados } = calcularSubidaMTR({
       pendientes,
       indice: conteo.mtr.catalogo,
-      movimientos: movs.movimientos || [],
-      propios: new Set(ajustes.map(a => a.movimiento_id).filter(Boolean)),
+      ...separarMovimientosMTR(movs.movimientos || [], ajustes, depositoId),
       descontar: $c('cm-descontar').checked
     });
     // Si fallan muchos y son la mayoría, los IDs de la planilla no son los de la API: mejor no seguir
@@ -4244,6 +4372,13 @@ async function prepararSubidaMTR() {
         i.prueba = {
           ...i.prueba, estado: 'error',
           mensaje: `MTR dice que no cambia, pero tiene ${i.mtrAhora === null ? 'otro stock' : fmtNum(i.mtrAhora)} y tiene que quedar ${fmtNum(i.queda)}. Probá de nuevo; si sigue, cargalo a mano en MTR.`
+        };
+      }
+      // Se mandó recién y no se sabe si entró: mandarlo ahora podría aplicarlo dos veces
+      if (i.enDuda) {
+        i.prueba = {
+          ...i.prueba, estado: 'error',
+          mensaje: 'Se mandó hace unos minutos y MTR todavía no confirmó si lo grabó. Para no aplicarlo dos veces, esperá 10 minutos y volvé a abrir «Subir a MTR».'
         };
       }
     });
@@ -4301,7 +4436,7 @@ function renderSubidaMTR() {
   }
   if (errores.length) {
     avisos.push(`<div class="cx-aviso"><strong>${plural(errores.length, 'artículo no se puede subir', 'artículos no se pueden subir')}</strong>
-      MTR los rechazó en la prueba; siguen pendientes. El motivo está en la tabla.</div>`);
+      Siguen pendientes. El motivo de cada uno está en la tabla.</div>`);
   }
   if (tiendas.length) {
     avisos.push(`<div class="cx-aviso"><strong>MTR pide confirmar ${plural(tiendas.length, 'subida grande', 'subidas grandes')} de stock</strong>
@@ -4317,6 +4452,7 @@ function renderSubidaMTR() {
     avisos.push(`<div class="cx-aviso"><strong>Se movieron entre un sector y otro</strong>
       Están en varios sectores y hubo movimientos en MTR entre los conteos: el total puede estar corrido. ${lista(corridos, i => ` (${conSigno(i.entreSectores)})`)}.</div>`);
   }
+  avisos.push(avisoAjustadosAMano(sub.descontar ? sub.items.filter(i => i.ajustadoAMano) : [], lista));
   // Uno por artículo (varios talles del mismo artículo cuentan una vez)
   const porProducto = arr => [...new Map(arr.map(i => [conteo.productoDeId.get(i.mtr_id)?.clave || i.mtr_id, i])).values()];
   const sinTalle = porProducto(sub.items.filter(i => i.sinTalle));
@@ -4404,32 +4540,44 @@ async function aplicarSubidaMTR() {
   conteo.subida = null; // se aplica una sola vez: para reintentar se vuelve a revisar contra MTR
   const inv = conteo.inventario;
 
-  let resultado = { renglones: [], aviso: null };
-  try {
-    if (enviar.length) {
-      resultado = await llamarMTR('ajustar', {
+  // De a tandas, cada una en su pedido: MTR tarda cerca de un segundo por renglón y Supabase corta la
+  // función a los dos minutos y medio. Si una se corta, no se sigue con las demás.
+  const porRef = new Map();
+  const avisosSubida = new Set();
+  const confirmarTiendas = $c('cm-confirmar-tiendas').checked;
+  let corte = null;
+  for (let n = 0; n < enviar.length && !corte; n += MTR_TANDA) {
+    const tanda = enviar.slice(n, n + MTR_TANDA);
+    if (enviar.length > MTR_TANDA) btn.textContent = `Aplicando en MTR… ${fmtNum(n)} de ${fmtNum(enviar.length)}`;
+    try {
+      const r = await llamarMTR('ajustar', {
         dry_run: false,
         inventario_id: inv.id,
         deposito_id: sub.depositoId,
-        clave: sub.clave,
-        confirmar_subida_tiendas: $c('cm-confirmar-tiendas').checked,
+        clave: `${sub.clave}-${n / MTR_TANDA + 1}`,
+        confirmar_subida_tiendas: confirmarTiendas,
         observacion: `Conteo físico · ${inv.nombre}`,
-        renglones: enviar.map(i => ({ ref: i.mtr_id, ...i.api, diferencia: i.diferencia, contado: i.total }))
+        renglones: tanda.map(i => ({ ref: i.mtr_id, ...i.api, diferencia: i.diferencia, contado: i.total }))
       });
+      (r.renglones || []).forEach(x => porRef.set(x.ref, x));
+      if (r.aviso) avisosSubida.add(r.aviso);
+    } catch (err) {
+      console.error('[Conteo] Aplicar en MTR:', err);
+      corte = err;
+      tanda.forEach(i => porRef.set(i.mtr_id, { estado: 'incierto', mensaje: `no se sabe si entró: ${err.message}` }));
+      enviar.slice(n + MTR_TANDA).forEach(i => porRef.set(i.mtr_id, { estado: 'error', mensaje: 'no se llegó a mandar' }));
     }
-  } catch (err) {
-    console.error('[Conteo] Aplicar en MTR:', err);
-    mostrarErrorMTR(err, {
+  }
+  $c('cm-cancelar').disabled = false;
+  if (corte && enviar.length <= MTR_TANDA && !iguales.length) {
+    mostrarErrorMTR(corte, {
       titulo: 'No se pudo terminar de aplicar',
       nota: 'Puede que una parte haya quedado aplicada en MTR. Tocá «Reintentar»: la web vuelve a comparar con MTR y solo manda lo que falte.',
       excel: false
     });
     return;
-  } finally {
-    $c('cm-cancelar').disabled = false;
   }
 
-  const porRef = new Map((resultado.renglones || []).map(r => [r.ref, r]));
   const subidos = iguales.map(i => i.mtr_id);
   const aprobar = [];
   const fallidos = [];
@@ -4469,7 +4617,7 @@ async function aplicarSubidaMTR() {
       Aprobalos en la pantalla de Stock de MTR: ${aprobar.slice(0, 5).map(nombre).join(', ')}${aprobar.length > 5 ? '…' : ''}.</div>` : ''}
     ${fallidos.length ? `<div class="cx-aviso"><strong>${plural(fallidos.length, 'artículo no se pudo subir', 'artículos no se pudieron subir')}</strong>
       Siguen pendientes: ${fallidos.slice(0, 5).map(i => `${nombre(i)} (${escaparHtml(i.mensaje)})`).join(', ')}${fallidos.length > 5 ? '…' : ''}.</div>` : ''}
-    ${resultado.aviso ? `<div class="cx-aviso"><strong>Ojo</strong>${escaparHtml(resultado.aviso)}</div>` : ''}
+    ${avisosSubida.size ? `<div class="cx-aviso"><strong>Ojo</strong>${escaparHtml([...avisosSubida].join(' '))}</div>` : ''}
     ${errorMarcado ? `<div class="cx-aviso"><strong>MTR quedó ajustado, pero no se marcaron como subidos</strong>
       ${escaparHtml(errorMarcado.message)}. Tocá «Revisar de nuevo»: lo que ya está igual en MTR se marca solo.</div>` : ''}
     <div class="form-actions">

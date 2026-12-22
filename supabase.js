@@ -559,5 +559,5 @@ async function llamarMTR(accion, datos = {}) {
 
 // Lo que la web ya subió a MTR por la API en este inventario (para no contar esos ajustes como ventas)
 async function getAjustesMTR(inventarioId) {
-  return sbFetchTodo(`inventario_ajustes_mtr?inventario_id=eq.${inventarioId}&select=mtr_id,movimiento_id,estado,creado_en&order=id.asc`);
+  return sbFetchTodo(`inventario_ajustes_mtr?inventario_id=eq.${inventarioId}&select=mtr_id,deposito_id,movimiento_id,estado,diferencia,mensaje,creado_en&order=id.asc`);
 }

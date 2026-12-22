@@ -95,7 +95,7 @@ Para cada artículo con algo pendiente:
    `inventario_ajustes_mtr`) y lo que hizo su token, salvo las transferencias (los interdepósitos
    que pasa la web sí mueven stock).
 3. **Queda** = Contado + Movido después (si da negativo, 0 y lo avisa). Con la casilla «Descontar…»
-   apagada, Queda = Contado, igual que el Excel.
+   apagada, Queda = Contado, como hacía el Excel hasta el 22/12/2026.
 4. MTR prueba el ajuste con `cantidad_nueva = Queda` y devuelve lo que tiene ahora.
 5. Al aplicar se manda la **diferencia** contra lo que MTR tenía en la prueba: si se vende algo
    mientras se revisa, esa venta no se pisa.
@@ -123,7 +123,14 @@ Cada renglón de `ajustar`: `{ ref, variante_id | producto_id, cantidad_nueva | 
 
 ## Límites de MTR (los respeta la función)
 
-- 50 renglones por ajuste (la función parte en lotes).
+- 50 renglones por ajuste (la función parte en lotes; al grabar, la web manda de a 20,
+  porque MTR tarda cerca de un segundo por renglón).
+- **Si MTR no contesta al grabar** (55 s por intento), la función repite una vez el mismo pedido con la
+  misma `Idempotency-Key`, que MTR no aplica dos veces. Si sigue sin saberse, el renglón queda
+  `incierto`. Antes de mandar cada lote se anota `enviando` con la diferencia en
+  `inventario_ajustes_mtr` (si no se puede anotar, no se manda): con eso la web busca después el ajuste
+  entre los movimientos de MTR y no lo toma por una venta. Si todavía no aparece, no deja volver a
+  mandarlo por 10 minutos.
 - Tope de unidades de diferencia por renglón: 1.000 si no se eligió otro. El administrador de MTR lo
   cambia (de 1 a 10.000) en Configuración → Para tu programador → Claves para otros sistemas.
 - 120 lecturas y 30 escrituras por minuto por token. Si MTR pide esperar (429), espera y reintenta
